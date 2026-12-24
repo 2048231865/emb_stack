@@ -116,7 +116,9 @@ TOUCHES = {"none", "probe", "target"}
 EFFECTS = {"read", "attach", "write", "erase", "reset", "halt", "flash", "program", "actuate"}
 CHANGING_EFFECTS = {"attach", "write", "erase", "reset", "halt", "flash", "program", "actuate"}
 IRREVERSIBLE_KINDS = {"otp", "fuse", "read_protection", "bootloader_no_recovery"}
-UID_QUALITIES = {"unique", "weak"}
+UID_QUALITIES = {"unique", "weak", "none"}
+LINK_KINDS = {"debug_probe", "adapter", "endpoint", "none"}
+LINK_MODES = {"probe", "direct"}
 STANDARD_HARDWARE_ACTIONS = {"read_uid"}
 
 VERIFY_SKILL_SECTIONS = ["Launch", "Doctor", "Drive", "Evidence", "Cleanup", "Helpers", "Isolate", "Golden smoke"]
@@ -453,6 +455,23 @@ def preauthorized_of(safety: dict) -> list[dict]:
     return out
 
 
+def safe_stop_ids_of(safety: dict) -> list[str]:
+    ss = safety.get("safe_stop")
+    ids = [ss] if isinstance(ss, str) else (ss if isinstance(ss, list) else [])
+    return [s for s in ids if isinstance(s, str) and s]
+
+
+def is_nonempty_evidence(v: Any) -> bool:
+    """read_uid_evidence 必须声明非空的证据字段名（列表/对象/字符串均可）。"""
+    if isinstance(v, str):
+        return bool(v.strip())
+    if isinstance(v, list):
+        return bool(v) and all(isinstance(x, str) and x.strip() for x in v)
+    if isinstance(v, dict):
+        return bool(v)
+    return False
+
+
 def check_safety_block(safety: Any, target_kind: str, where: str, r: Result) -> None:
     if not isinstance(safety, dict):
         r.err(f"{where}: safety 必须是对象")
@@ -490,8 +509,16 @@ def check_safety_block(safety: Any, target_kind: str, where: str, r: Result) -> 
     else:
         if "uid_quality" not in tgt:
             r.err(f"{where}: safety.target 缺少 uid_quality（hardware 必填）")
+        elif is_t_value(tgt.get("uid_quality")):
+            r.err(f"{where}: target.uid_quality 不允许留 T")
         elif tgt.get("uid_quality") not in UID_QUALITIES:
-            r.err(f"{where}: safety.target.uid_quality 只能是 unique 或 weak，实际 {tgt.get('uid_quality')!r}")
+            r.err(f"{where}: safety.target.uid_quality 只能是 unique、weak 或 none，实际 {tgt.get('uid_quality')!r}")
+        if "link_kind" in tgt:
+            lk = tgt.get("link_kind")
+            if is_t_value(lk):
+                r.err(f"{where}: target.link_kind 不允许留 T")
+            elif lk not in LINK_KINDS:
+                r.err(f"{where}: safety.target.link_kind 只能是 debug_probe、adapter、endpoint 或 none，实际 {lk!r}")
         if "block_device" not in tgt:
             r.err(f"{where}: safety.target 缺少 block_device")
         if tgt.get("has_actuator") and not safety.get("safe_stop"):
@@ -502,10 +529,6 @@ def check_safety_block(safety: Any, target_kind: str, where: str, r: Result) -> 
             ts = find_t_values(safety[path], f"safety.{path}")
             if ts:
                 r.err(f"{where}: 安全关键字段出现未确认 T：{', '.join(ts)}")
-    if isinstance(tgt, dict) and "uid_quality" in tgt:
-        ts = find_t_values(tgt["uid_quality"], "safety.target.uid_quality")
-        if ts:
-            r.err(f"{where}: target.uid_quality 不允许留 T")
     for i, entry in enumerate(preauthorized_of(safety)):
         for k in ("action_id", "params", "reason"):
             if k not in entry:
@@ -524,6 +547,10 @@ def check_actions(verify: dict, verify_dir: Path, target_kind: str, r: Result) -
         return []
     valid: list[dict] = []
     scripts_dir = (verify_dir / "scripts").resolve()
+    safety = verify.get("safety") if isinstance(verify.get("safety"), dict) else {}
+    ss_ids = set(safe_stop_ids_of(safety))
+    probe_enum = bool(verify.get("probe_enum"))
+    top_supports = verify.get("supports_probe_sn")
     for aid, a in actions.items():
         if not isinstance(a, dict):
             r.err(f"actions[{aid}]: 必须是对象")
@@ -583,6 +610,17 @@ def check_actions(verify: dict, verify_dir: Path, target_kind: str, r: Result) -
                 r.err(f"{label}: irreversible 动作必须 hazard: high")
         elif kind not in (None, ""):
             r.err(f"{label}: irreversible_kind 只能用于 irreversible: true 的动作")
+        # link_mode：probe|direct；省略时按顶层是否声明 probe_enum 推断
+        lm = a.get("link_mode")
+        if lm is not None and lm not in LINK_MODES:
+            r.err(f"{label}: link_mode 只能是 probe 或 direct，实际 {lm!r}")
+        if aid in ss_ids and lm is None:
+            r.err(f"{label}: safe_stop 动作必须显式写 link_mode（probe 或 direct）")
+        eff = lm if lm in LINK_MODES else ("probe" if probe_enum else "direct")
+        if eff == "probe" and not probe_enum:
+            supports = a.get("supports_probe_sn", top_supports)
+            if supports is not True:
+                r.err(f"{label}: link_mode=probe 但 verify.json 顶层没有 probe_enum 且 supports_probe_sn 不为 true（无法枚举探针）")
         entry = dict(a)
         entry["action_id"] = aid
         valid.append(entry)
@@ -607,19 +645,23 @@ def check_standard_actions(safety: dict, actions: list[dict], target_kind: str, 
     if target_kind != "hardware":
         return
     by_id = {a.get("action_id"): a for a in actions}
-    for std in sorted(STANDARD_HARDWARE_ACTIONS):
-        a = by_id.get(std)
-        if a is None:
-            r.err(f"hardware target 必须登记标准动作 {std}")
-        else:
-            if not a.get("script"):
-                r.err(f"标准动作 {std} 缺少执行脚本")
-            if std not in whitelist_of(safety):
-                r.err(f"标准动作 {std} 应预先登记进 safety.high_risk_whitelist")
-    safe_stop = safety.get("safe_stop")
-    ss_ids = [safe_stop] if isinstance(safe_stop, str) else (
-        safe_stop if isinstance(safe_stop, list) else [])
-    ss_ids = [s for s in ss_ids if isinstance(s, str) and s]
+    tgt = safety.get("target") if isinstance(safety.get("target"), dict) else {}
+    uid_quality = tgt.get("uid_quality")
+    if uid_quality == "none":
+        # 不提供 UID 的目标：不生成、不要求 read_uid；登记了直接报错
+        if "read_uid" in by_id:
+            r.err("verify.json: target.uid_quality=none 时不得登记标准动作 read_uid")
+    else:
+        for std in sorted(STANDARD_HARDWARE_ACTIONS):
+            a = by_id.get(std)
+            if a is None:
+                r.err(f"hardware target 必须登记标准动作 {std}")
+            else:
+                if not a.get("script"):
+                    r.err(f"标准动作 {std} 缺少执行脚本")
+                if std not in whitelist_of(safety):
+                    r.err(f"标准动作 {std} 应预先登记进 safety.high_risk_whitelist")
+    ss_ids = safe_stop_ids_of(safety)
     if ss_ids:
         for sid in ss_ids:
             a = by_id.get(sid)
@@ -691,6 +733,12 @@ def validate_verify_data(data: Any, verify_dir: Path | None = None) -> Result:
             if actual != expected_tool:
                 r.err(f"verify.json.tool_sha256 与 scripts/run_tool.py 不一致（登记 {expected_tool[:12]}…，实际 {actual[:12]}…）；用 maintain-verification-skill 重绑")
     actions = check_actions(data, verify_dir or Path("."), kind, r)
+    if kind == "hardware" and isinstance(data.get("safety"), dict):
+        tgt = data["safety"].get("target") if isinstance(data["safety"].get("target"), dict) else {}
+        uq = tgt.get("uid_quality")
+        if uq in ("unique", "weak") and not is_nonempty_evidence(data.get("read_uid_evidence")):
+            r.err("verify.json: safety.target.uid_quality 为 unique/weak 时 read_uid_evidence 必须非空"
+                  "（列出所选读取渠道的连接证据字段名）")
     if isinstance(data.get("safety"), dict):
         check_standard_actions(data["safety"], actions, kind, r)
         diff = whitelist_diff(data["safety"], actions, kind)

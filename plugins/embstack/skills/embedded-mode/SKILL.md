@@ -28,7 +28,7 @@ disable-model-invocation: true
 ## 执行阶段怎么走
 
 - 读 [`playbooks/plan-and-gate.md`](playbooks/plan-and-gate.md) 按方案的任务拆分闭环实施：主代理统筹、分解、派全新实施子代理、验收证据、汇总。
-- 合同、`run_tool.py`、`safe_stop`、身份（UID 降级 `probe-only`、`identity_hold`）、不可逆动作预授权与单次授权、re-plan 的细则读 [`references/execution.md`](references/execution.md)。
+- 合同、`run_tool.py`、`safe_stop`、身份（`link-only` 降级、`uid_quality=none`、`identity_hold`）、动作 `link_mode`、不可逆动作预授权与单次授权、re-plan 的细则读 [`references/execution.md`](references/execution.md)。
 - 任务全部完成后，按 `references/execution.md` 的验收顺序收尾：仍在 `executing` 时读 [`playbooks/deliver-for-acceptance.md`](playbooks/deliver-for-acceptance.md) 跑自动验收项 → 写 `acceptance.md` → 写 `state.json` 为 `acceptance-pending`，两者一起提交。
 - 用户最终确认后：通过写 `accepted`，放弃写 `abandoned`，返工回 `executing`（见 `references/execution.md`）。合入 dev、推送、打标签由用户决定，AI 不执行。
 
@@ -38,7 +38,7 @@ disable-model-invocation: true
 - 实施子代理用 `subagent_type: "embstack:embedded-agent"`（frontmatter `model: inherit`），不读整份 SKILL.md。
 - 方案评审子代理用 `embstack:design-reviewer`（只读）；探索/调研子代理按 rules 文件的角色选模型。
 - 每次派子代理时向用户简单回报它的 model 和 effort。
-- 并行：没有写冲突的任务可并行派多个；有共享文件或共享板子的任务串行。板级动作受 `run_tool.py` 的探针锁保护，同一 target 同一时刻只跑一个板级动作。
+- 并行：没有写冲突的任务可并行派多个；有共享文件或共享板子的任务串行。板级动作受 `run_tool.py` 的 target 动作锁保护，同一 target 同一时刻只跑一个板级动作。
 
 ## Playbooks
 
@@ -68,6 +68,7 @@ disable-model-invocation: true
 - 回复语言跟随用户；说人话，术语给大白话对照；每句话给证据或标明来源（实测/推断/猜测）。
 - 被 Read 加载的技能文件只能从项目规范的目录（`.agents/`、`.claude/`）和插件目录来，不自己发明路径。
 - 可逆的软件工作直接做，不问"要不要做"；不可逆动作（烧 OTP/熔丝/读保护、整片擦除）只在安全包络预授权范围内、或拿到单次授权后做。
+- 需要用户确认的草稿（如 safety 变更、动作清单）先完整写到项目根下 `.agents/local/drafts/` 并给出绝对路径与摘要，再问确认；草稿确认后保留。
 - 物理阻塞记 `blocked-physical:` 后继续做别的或攒批；软件卡死记 `downgraded:` 并写进汇报和验收报告。
 - 长任务用 `show-me-your-work` 的 `log.py` 留审计表（`done:` / `blocked-physical:` / `downgraded:`，phase 写合同项或 `adhoc`，同模型自查要标注）。
 - 任何 MCP 工具可用；板级变更类 MCP 工具名会被 hook 拦截，只有 `verify.json.mcp_readonly` 白名单里的只读工具能直接用。

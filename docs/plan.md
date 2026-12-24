@@ -1,6 +1,6 @@
 # emb_stack 完整方案
 
-- 状态：v17，定稿。第 9 轮独立评审（Sonnet，xhigh）结论：收敛（是）；已并入其 4 条消歧建议。待用户批准实施
+- 状态：v20，基于 v17 定稿，并入 G431-foc 实测反馈（草稿确认必须先给用户看、身份机制按目标能力声明）；已并入两轮独立评审（Sonnet，xhigh）意见。收敛后实施
 - 更新日期：2026-12-24
 - 说明：本文件是方案讨论稿，供上下文压缩后恢复细节；用户拍板的决定已并入正文。
 
@@ -14,12 +14,13 @@
 - 程序与数据分离：插件本身只放通用流程与规范，芯片/工具链/探针/仪器/寄存器/地址等具体信息全部放在项目 `verify-<target>` 的 `verify.json` 与 `features/` 卡片里。
 - 支持板子连接状态下正常开发：`verify-<target>` 在批准前只读检查；烧录、调试、板测等动作按授权合同在连接状态下执行，编译与静态工作不碰板。
 - **target 与 target_kind**：一份 `plan.md` 的验证计划对应一个明确的验证目标（即一份 `verify-<target>` 技能）。这里说的“多板”指**不同种类**的板/目标（不同 MCU 型号、不同板型、不同烧录/调试链路，或上位机与固件这类不同目标），每种拆一份 `verify-<target>`；**同一型号的多块实体板**（例如工位上有两块一样的 HPM6E8Y 板）共用同一个 `verify-<target>` 技能，不拆。需要多板联合的方案拆成多个计划。`state.json` 与 `verify.json` 都带 `target_kind: hardware | software`：
-  - `hardware`：任何会碰真实板子/探针/串口/执行器的目标（固件烧录、在线调试、板测、硬件在环）。适用全部合同、标准动作、探针锁与授权规则。
-  - `software`（含纯上位机、纯 PC 侧工具、无硬件 headless 自测）：不需要授权合同、不占同 target 唯一 active 名额、不要求 `read_uid`/`safe_stop`、不建探针锁；`verify-<target>` 的 `actions` 只描述本机命令，`run_tool` 仍做动作登记、sha256 与安全包络校验（`safety` 可为空对象）。AI 闭环执行与验收流程照常。
+  - `hardware`：任何会碰真实板子/探针/串口/执行器的目标（固件烧录、在线调试、板测、硬件在环）。适用全部合同、标准动作、target 动作锁与授权规则。
+  - `software`（含纯上位机、纯 PC 侧工具、无硬件 headless 自测）：不需要授权合同、不占同 target 唯一 active 名额、不要求 `read_uid`/`safe_stop`、不建动作锁；`verify-<target>` 的 `actions` 只描述本机命令，`run_tool` 仍做动作登记、sha256 与安全包络校验（`safety` 可为空对象）。AI 闭环执行与验收流程照常。
   - `target_kind` 以 `plan.md` 为准，设计阶段在 `plan.md` 写明；`create-verification-skill` 生成 `verify.json` 时写入并校验一致，不一致则停下走 re-plan。一个计划不得混用两种 kind；混合任务拆成两个计划（如固件 + 上位机各一个）。
 - 工作流分三阶段：需求明确与方案设计 → AI 闭环执行 → 人类验收。
 - 两种模式并列入口：AI 辅助开发（人机共建方案与架构）、AI 许愿（方案与架构全部交给 AI，必要时追问）。
 - 正常入口：用户 `/embstack:embedded-mode` + 点名模式 + 提需求；embedded-mode 发现项目里没有已批准方案时，自动读取并执行对应设计 skill；设计完成、用户口头授权后，设计 skill 把控制交给 embedded-mode 在同一会话继续执行，主代理作为全局统筹指挥子代理实施和测试（与 pstack 原安排一致）。也支持直接 `/embstack:design-assisted` / `/embstack:design-wish` 进入方案阶段。
+- 通用性（v18）：工作流不假定每个硬件目标都有调试探针（J-Link 等）或可读 UID。板子可能只通过 OTA 升级、经 CAN FD/串口/网络读日志做测试。身份机制按目标声明的能力走：链路标识泛指调试探针 SN、USB/adb 序列号、适配器序列号或 VID:PID、串口名、网络主机地址等；没有稳定标识时由用户确认“只接了一个”。板子身份 UID 声明为 `unique | weak | none`，`none` 表示该目标不提供 UID（或经可用链路读不到），跳过 UID 读取与绑定，以链路标识 + 台架状态作身份依据。规则见 4.1、4.3。
 - 用户偏好：设计从简、不过度防御；只有可能让电机/执行器动作、伤人、损坏硬件的地方才做硬保护。
 - 回复语言跟随用户：中文用户全程中文、说人话、术语用大白话对照；英文技能正文不得把输出带成英文。
 
@@ -45,10 +46,10 @@
 ### 2.2 改名与实质改写
 - `poteto-mode` → `embedded-mode`：启动先枚举 `.agents/plans/*/state.json` 按状态路由：`approved`/`executing` 且 plan 哈希匹配 → 执行；`approved`/`executing` 但哈希不匹配 → 停下请用户重新批准或回滚；`acceptance-pending` → 进入验收流程（先校验 `plan_sha256`，不匹配则停下请用户处理；匹配则呈现已写好的 `acceptance.md`，再列出 slug/目标/批准时间让用户选通过/返工/放弃）；`drafting`/`awaiting-user` → 续做设计；`accepted`/`abandoned` → 忽略。没有可用方案 → 按用户点名模式读取对应设计 skill，没点名则按任务类型推断（固件/协议/架构/标定 → 辅助；上位机/工具软件 → 许愿）并在首轮一句话说明理由，用户可改判。扫描项目 `verify-*`；缺少对应 `verify-<target>` 时在执行阶段首个需登记动作前（`software` target 为首个 `run_tool` 动作前）调用 `create-verification-skill`；Git 规范项目优先、插件默认兜底；删除 pstack 的 PR/去睡觉等越门禁入口。见 3.2、3.6、4.7。
 - `poteto-help` → `embedded-help`。
-- `setup-pstack` → `setup-embstack`：写 `~/.claude/rules/embstack.md`（见第 6 节），支持 `--remove`（用户显式 slash 调用，可用 `$ARGUMENTS`；也可交互式询问“是否移除”）。
+- `setup-embstack` → `setup-embstack`：写 `~/.claude/rules/embstack.md`（见第 6 节），支持 `--remove`（用户显式 slash 调用，可用 `$ARGUMENTS`；也可交互式询问“是否移除”）。凡是要用户确认的草稿（规则全文、diff、可写清单），先完整写到 `.agents/local/drafts/setup/` 并给出绝对路径和摘要，再问确认（见 2.5）。
 - `automate-me`：生成并列个人入口 `<handle>-mode`（见第 7 节）。
-- `create-verification-skill`：两阶段（阶段一确认 features 卡片与安全包络；阶段二生成脚本与 headless 自测）；多板；六段式 Launch/Doctor/Drive/Evidence/Cleanup/Helpers + Isolate + golden smoke；规范目录 `.agents/skills/verify-<target>/`，同时生成 `.claude/skills/verify-<target>/SKILL.md` 指针；含上位机 verify 与无硬件 headless 自测；`verify.json` 带 `schema_version`；保留 pstack 原有的 `features/` 卡片设计；原样复制 `run_tool.py` 并把哈希写入 `verify.json.tool_sha256`；从 `plan.md` 安全包络校验/生成 `verify.json` 的 `safety`（只校验/生成，不静默改写）；按不同板型/目标拆分（同型号多块实体板不拆）；必须生成/校验标准动作 `read_uid`，带执行器的 target 必须生成 `safe_stop`（两者仅 `hardware` target 需要）；报告白名单与 actions 的差集。
-- `maintain-verification-skill`：去 PR；踩坑反馈、golden 基线、`run_tool.py` 哈希校验与重绑、旧 `verify.json` schema 迁移、旧 `.cursor/skills/verify-*` 路径迁移到 `.agents/skills/verify-*`、`features/` 卡片与验收标准映射维护、frontmatter 漂移检查。
+- `create-verification-skill`：两阶段（阶段一确认 features 卡片与安全包络；阶段二生成脚本与 headless 自测）；多板；六段式 Launch/Doctor/Drive/Evidence/Cleanup/Helpers + Isolate + golden smoke；规范目录 `.agents/skills/verify-<target>/`，同时生成 `.claude/skills/verify-<target>/SKILL.md` 指针；含上位机 verify 与无硬件 headless 自测；`verify.json` 带 `schema_version`；保留 pstack 原有的 `features/` 卡片设计；原样复制 `run_tool.py` 并把哈希写入 `verify.json.tool_sha256`；从 `plan.md` 安全包络校验/生成 `verify.json` 的 `safety`（只校验/生成，不静默改写）；按不同板型/目标拆分（同型号多块实体板不拆）；按目标声明的能力生成/校验标准动作：`target.uid_quality` 为 `unique | weak` 时必须生成/校验 `read_uid`，为 `none` 时不生成 `read_uid`、不要求 UID 绑定；带执行器的 target 必须生成 `safe_stop`（两者仅 `hardware` target 需要）；不假定调试探针：链路标识、读 UID 的渠道按板子实际能力（SWD、bootloader 查询、应用层协议、OTA 读取等已登记只读动作均可）；阶段一的四项（尤其安全包络草稿）必须先完整写入 `.agents/local/drafts/verify-<target>/stage1.md` 并把绝对路径告诉用户，再问确认（见 2.5）；报告白名单与 actions 的差集。
+- `maintain-verification-skill`：去 PR；踩坑反馈、golden 基线、`run_tool.py` 哈希校验与重绑、旧 `verify.json` schema 迁移（含 `uid_quality: none`、action `link_mode`、字符串/对象 `mcp_readonly`、旧 `probe_sn` 合同的提示重建）、旧 `.cursor/skills/verify-*` 路径迁移到 `.agents/skills/verify-*`、`features/` 卡片与验收标准映射维护、frontmatter 漂移检查；提出的 safety 变更或迁移差异先按 2.5 写草稿给用户看，再按 re-plan/批准流程处理。
 - `show-me-your-work`：六列 TSV，`log.py`，`done:` / `blocked-physical:` / `downgraded:`，phase=合同项或 `adhoc`，同模型自查标注，重写审计段并清掉 pstack 残留字符串。
 - 新增 `design-assisted`、`design-wish`（见第 3 节）。
 
@@ -59,6 +60,17 @@
 - 残留清理正则（静态校验器，带词边界）：`pstack-models`、`agent-transcripts`、`~/.cursor/projects`、`\.cursor`、`\bPR\b|\bpull request\b|\bgh\b|\bworktree\b|\bbugbot\b|\bautomations\b`、`poteto`、被删技能名、裸技能名；automate-me 的会话记录路径改为 `~/.claude/projects/<slug>/<session>.jsonl`。
 - `AskUserQuestion` 不可用（如 `-p` 模式）时回退为纯文本编号问题。
 
+### 2.5 草稿先给用户看（硬规则）
+
+用户确认任何草稿之前，必须先让用户能看到这份草稿；不允许问“是否按上面的草稿/模板确认”而对话里或文件里没有这份内容。
+
+- 完整草稿一律先写到项目根下 `.agents/local/drafts/<主题>.md`（如 `setup/rules-preview.md`、`verify-<target>/stage1.md`），在对话里给出绝对路径、改动摘要与需要用户重点看的部分，再问确认。内容很短（几行）时可以直接贴在对话里，同时仍可写入草稿文件。
+- 适用场景至少包括：setup 的协作规范模板全文与写入差异、create-verification-skill 阶段一的四项（目标、安全包络草稿、features 卡片、动作登记）、设计阶段需要用户拍板的方案要点草稿、maintain-verification-skill 提出的 safety 变更。
+- `setup_rules.py preview` 返回的完整 diff 必须完整展示（贴出或写入草稿文件并给路径），不得只给摘要；用户确认前，不在 AskUserQuestion 里引用用户没看到的内容。
+- 草稿目录是跨技能、跨阶段的固定辅助目录：setup、create/maintain-verification-skill、embedded-mode、design-* 在需要用户确认草稿时都可以写，不受方案阶段可写清单限制，setup 模板里作为固定项列出且不可删除。写文件前按 `.agents/.gitignore` 规则保证 `/local/` 被忽略（不存在就创建或补齐）；不在 git 仓库时直接写当前目录。设计阶段的内部工作草稿仍放 `.agents/plans/<slug>/drafts/`，需要给用户确认的展示副本写到 `.agents/local/drafts/`。
+- 草稿位于 `.agents/local/`（已忽略，不提交），确认后保留，不立即删除。
+- 写进协作规范（`collaboration-spec.md`）、`design-common.md`、`setup-embstack`、`create-verification-skill`、`maintain-verification-skill`。
+
 ### 2.4 调用机制
 - 全部技能（含 `setup-embstack`）都 `disable-model-invocation: true`；全局配置只能由用户显式 `/embstack:setup-embstack` 触发。
 - 主代理需要执行任何技能（包括 embedded-mode、design-*、in-your-own-words、create-verification-skill 等）一律通过“用绝对路径 Read `<插件根>/skills/<名>/SKILL.md` 并遵循”加载，不依赖 Skill 工具或 slash command；slash command `/embstack:<名>` 只给用户点名用。
@@ -66,6 +78,16 @@
 - Read 加载的硬约束（写进协作规范与静态校验器）：被 Read 加载的插件 skill 正文禁止使用 `${CLAUDE_SKILL_DIR}`、`${CLAUDE_SESSION_ID}`、`$ARGUMENTS` 等 skill 变量，也不依赖 `allowed-tools`；唯一例外是 `setup-embstack`（只由用户 slash 调用、不经 Read 加载）可使用 `$ARGUMENTS`。所有内部引用用插件根绝对路径，或以 SKILL.md 所在目录为基准、由 `resolve_plugin_root.py` 解析。
 - README 第一屏写 `/embstack:setup-embstack`。
 - 交接机制：设计 skill 批准并提交后，主代理在同一会话 Read `embedded-mode/SKILL.md` 并按它的启动检查继续执行（交接时显式传 slug，避免多方案时再问用户）；新开会话运行 `/embstack:embedded-mode` 也能从盘上状态续上。
+
+### 2.6 v19/v20 接口变更清单（实施时必须同步）
+
+- `docs/schemas/verify.schema.json`：`safety.target.uid_quality` 加 `none`；`safety.target.link_kind`（可选，描述链路类型，不存实际标识值）；`read_uid_evidence` 改为 `uid_quality≠none` 时必填，默认不写死 SWD 字段；action 增加 `link_mode: probe | direct`（普通动作可省略：有 `probe_enum` 时为 `probe`，否则 `direct`；`safe_stop` 必填，走 CAN 等非调试探针链路标 `direct`）；`probe_enum` 仍是可选顶层字段。
+- `docs/schemas/contract.schema.json`：字段改为 `link_id: string|null`、`link_confirm_mode: id | single | null`、派生 `link_confirmed: bool`、`identity_level: unbound | bound | link-only`；不再接受旧 `probe_sn`/`probe_confirmed`/`probe-only`（未发布，旧合同给明确报错，提示重建或 maintain 重绑）。
+- `scripts/run_tool.py`：CLI 规范名为 `--confirm-link` + `--link-id <id>`（`--confirm-probe`/`--probe-sn` 作为兼容别名）；传脚本的 stdin 同时含 `link_id` 与 `probe_sn`（同值），环境变量同时设 `EMBSTACK_LINK_ID` 与 `EMBSTACK_PROBE_SN`；`link_mode=direct` 的动作不做探针枚举；safe_stop 链路选择按 4.3 的规则表；`uid_quality=none` 的迁移与拒绝规则；`read_uid_evidence` 无默认值；链路变更清 `uid_checked_session` 并重置身份。
+- `scripts/static_check.py`、`scripts/check_contract.py`：`UID_QUALITIES` 加 `none`；`uid_quality=none` 时 `read_uid` 不是必需标准动作（登记了 `read_uid` 报错），`unique|weak` 时必须有 `read_uid` 且 `verify.json.read_uid_evidence` 非空；校验 `link_mode` 取值与 `probe_enum` 一致性；`target.link_kind` 不得留 T。
+- `skills/create-verification-skill`、`maintain-verification-skill`、`embedded-mode/references/execution.md`、`setup-embstack/references/collaboration-spec.md`、`show-me-your-work`：`probe-only`→`link-only`、`probe_sn`→`link_id`（兼容别名保留说明）、`read_uid` 按 `uid_quality` 条件生成、`read_uid_evidence` 按渠道写、`link_mode` 说明、`: none` 场景、草稿规则；`golden_smoke.py` 生成时把 `<插件根>/scripts/resolve_plugin_root.py` 一并复制到 `verify-<target>/scripts/` 并调用它解析插件根。
+- `scripts/setup_rules.py`：新增 `apply` 子命令（`commit` 保留为别名，行为一致），帮助文本与文档改用 `apply`；`tests/test_setup_rules.py` 补 `apply`/`commit` 等价用例。
+- 测试：见第 8 节新增用例。
 
 ## 3. 方案设计阶段
 
@@ -87,7 +109,7 @@
 3. **草案**：辅助大任务逐议题（调研 → topic 草案 → 独立评审 → 用户拍板 → 下一议题）；小任务直接草案。许愿模式 AI 定技术栈和架构，必要时内部按议题拆分；有界面先出静态 HTML 预览（先自己检查；查看方式：给文件路径 / 浏览器打开；无浏览器工具时如实说明）。
 4. **独立评审**：全新 `design-reviewer` 只读对等子代理，明确“是对等评审者不是盖章”；先挑战问题框架，再挑需求遗漏、约束冲突、不可行假设、接口协议漏洞、验收标准是否可测有出处、硬件事实是否核实、是否过度设计；主代理逐条回应（接受 / 部分接受 + 理由），有分歧要反驳。小任务至少 1 轮，大任务至少 2 轮真实讨论；终止条件：无未解决分歧且无新的实质问题；2 轮后仍有分歧则把双方观点写进汇报交用户裁决。只有同供应商模型可用时统一标注“同模型自查”；模型/effort 向用户回报；主代理在评审前后对 `.agents/plans/<slug>/`（含被忽略的 drafts/research/review）做哈希快照比对，复核评审子代理未改动文件（排除主代理自己在评审期间写过的文件）。每轮评审结束后先比对哈希，再落盘 `review.md`，然后进入下一步。
 5. **落盘**：持续落盘，不停到这一步才开始。写 `plan.md`、`state.json`（status=awaiting-user），向用户汇报前方案文件必须是最新的；小任务的 `review.md`、`preview/`、`changes.md` 按需创建，不为文件齐全增加负担。
-6. **口头汇报**：第一次完整汇报前先 Read `in-your-own-words/SKILL.md` 并执行，复述用户目标和需求，再口头汇报。口头汇报是完整方案的精简版，必须保证完整性、不能碎片化；汇报 checklist：方案要点、关键取舍、风险与未覆盖项、需要用户准备的硬件、验收要点、评审改了什么（精简版未提及则补上）、完整方案文件路径、待拍板问题；末尾按四段式闸门卡请求授权。
+6. **口头汇报**：第一次完整汇报前先 Read `in-your-own-words/SKILL.md` 并执行，复述用户目标和需求，再口头汇报。口头汇报是完整方案的精简版，必须保证完整性、不能碎片化；汇报 checklist：方案要点、关键取舍、风险与未覆盖项、需要用户准备的硬件、验收要点、评审改了什么（精简版未提及则补上）、完整方案文件路径、待拍板问题；末尾按四段式闸门卡请求授权。需要用户拍板的草稿（安全包络、动作清单等）按 2.5 先落盘 `.agents/local/drafts/` 并给出路径。
 7. **批准**：用户明确说同意/开始实施后：
    - 先用 `check_contract.py` 校验 `plan.md` 的“未决问题”为空、安全包络必填项齐全，不满足就不进入批准。
    - 分支检查：当前分支；dirty 检查用 `git status --porcelain --untracked-files=all`，排除本方案的 `plan.md`/`state.json`、其他处于 `drafting`/`awaiting-user`/`abandoned` 的方案的 `plan.md`/`state.json`、`.agents/.gitignore`、`.agents/local/`（不排除整个 plan 目录）；本方案在用户追加路径里写过的文件（清单记在 `.agents/local/<slug>.json`）单独列出，由用户选随方案一起提交或保持未提交，不算 dirty；其他路径有修改或未跟踪文件就停下，列出路径，请用户 commit/stash，绝不自动 stash；有 dev 分支时任务分支从 dev 切出，无 dev 时从当前默认分支切出；非 git 仓库降级需用户同意；项目 `.gitignore` 若整体忽略 `.agents/` 则提示放行 plan/verify 路径。
@@ -121,7 +143,7 @@
   - 前提、分支与合入
   - 已确认决定 D（只记用户明确确认的选项核心，不把选项里的示例细节当成用户决定）
   - 方案（架构/模块边界/接口协议/数据流；状态机/数据流/协议帧必须有流程图或字符图）
-  - **安全包络与高危动作**：一个 ` ```embstack-safety ` 围栏内放规范化 JSON（数值限值、高危动作白名单（按 action_id）、禁做项、授权范围、`safe_stop` 动作、`target.block_device`、`target.uid_quality` 等）；另写依据与待确认项。无出处的数值用 T 结构 `{"value": null, "status": "T", "source": "...", "blocks": ["action_id", ...]}`；action 也可用 `depends_on: ["T_id", ...]` 声明依赖；**安全限值、高危白名单、safe_stop、`target.uid_quality`（`hardware` target 必填）、预授权不可逆动作的参数值不允许留 T，必须在批准前由用户确认**；只允许“后续实测阈值”类 T 保留，并列出依赖它们的禁用动作（依赖未确认 T 的动作一律拒绝，`run_tool` 按 `blocks`/`depends_on` 强制）
+  - **安全包络与高危动作**：一个 ` ```embstack-safety ` 围栏内放规范化 JSON（数值限值、高危动作白名单（按 action_id）、禁做项、授权范围、`safe_stop` 动作、`target.block_device`、`target.uid_quality`、`target.link_kind`（可选：`debug_probe | adapter | endpoint | none`，描述链路类型；实际标识值不写进 safety，只记在合同里）等）；另写依据与待确认项。`target.uid_quality`（`hardware` target 必填）取值 `unique`（UID 唯一标识这块板）、`weak`（读得到但不能唯一标识，按降级处理）、`none`（该目标不提供 UID，或经可用链路读不到；不做 UID 读取与绑定，身份依据为链路标识 + 台架状态）；`unique/weak` 时 `read_uid` 的渠道不限调试口（SWD、bootloader 查询、应用层协议、OTA 读等已登记只读动作均可），由 verify 技能按板子能力写。无出处的数值用 T 结构 `{"value": null, "status": "T", "source": "...", "blocks": ["action_id", ...]}`；action 也可用 `depends_on: ["T_id", ...]` 声明依赖；**安全限值、高危白名单、safe_stop、`target.uid_quality`（`hardware` target 必填）、预授权不可逆动作的参数值不允许留 T，必须在批准前由用户确认**；只允许“后续实测阈值”类 T 保留，并列出依赖它们的禁用动作（依赖未确认 T 的动作一律拒绝，`run_tool` 按 `blocks`/`depends_on` 强制）
   - 任务拆分（可验证单元）
   - 验收标准（每条标 `[硬门禁]` 或 `[观测]` 并写出处；无出处只能标 `[观测]` 或 T，且须在汇报时请用户确认）
   - 验证计划（对齐 features 卡片 ID，缺的写“需新增卡片”；写清保护证据来源与 protection_check）
@@ -163,7 +185,7 @@
 
 - 默认模板，方案阶段不用问就能新建和修改：
   - `.agents/plans/<slug>/`：`plan.md`、`state.json`、`drafts/`、`research/`、`review.md`、`preview/`、`changes.md`；
-  - 辅助文件：`.agents/.gitignore`，以及 `.agents/local/` 下的 `sessions/<session_id>.json`、`<slug>.json`、`build/`（设计期临时构建，写明用途）；同目录的合同摘要和探针锁只归 `run_tool` 写；
+  - 辅助文件：`.agents/.gitignore`，以及 `.agents/local/` 下的 `sessions/<session_id>.json`、`drafts/`（给用户确认的草稿，见 2.5）、`<slug>.json`、`build/`（设计期临时构建，写明用途）；同目录的合同摘要和动作锁只归 `run_tool` 写；
   - 用户在 setup 里追加的路径（例如项目习惯用的 `docs/plan.md`、`docs/research/`），默认为空。规则文件是全局的，追加的路径对所有项目生效，setup 要向用户说明；追加路径里原本就有、不是本方案创建的文件，先问用户再改。
 - 方案阶段一律不写（优先于上面的可写清单；用户追加路径里的文件按上一条办）：源码、构建和工程配置、`verify-<target>`、授权合同、已有的项目文档（README、AGENTS.md、CLAUDE.md、协议文档、资源分配表等）、全局配置；不提交、不建分支。需要改已有项目文档时，写成 `plan.md` 里的任务，批准后再做。
 - 必须落盘的时机：
@@ -172,7 +194,7 @@
   - 调研子代理返回、一轮评审结束、一个议题定稿后，先写文件再进入下一步；
   - 向用户做方案汇报之前，文件必须已是最新。
 - 压缩后恢复：`SessionStart` hook（matcher `compact`）提示 AI 先重读当前方案文件和正在用的技能文件再继续，细节见第 5 节 Hooks。
-- 生效范围：通过 embedded-mode 或 design-* 进入的方案阶段；普通聊天不自动建文件。规则文件每个会话都会加载，所以规则正文里必须写明这个范围。批准后 `plan.md` 照旧冻结。
+- 生效范围：通过 embedded-mode 或 design-* 进入的方案阶段；普通聊天不自动建文件。规则文件每个会话都会加载，所以规则正文里必须写明这个范围。批准后 `plan.md` 照旧冻结。例外：`.agents/local/drafts/` 按 2.5 作为跨技能、跨阶段的固定辅助目录，不受本节范围限制。
 - 约束方式：靠规则文本，不加 hook 拦截。
 - 已有的全局规则或设置文件与本清单冲突时，按第 6 节“冲突处理”办。
 
@@ -188,23 +210,23 @@
 ### 4.1 授权合同
 - 口头四段式闸门卡：目标与门禁、需用户准备的硬件条件、一次性预授权范围与数值限值、未覆盖项与分支。`hardware` target 的闸门卡加一句“读不到 UID 时会自动降级继续”，让没参与过这个决定的同事也知情。方案阶段已确定要做的 OTP、熔丝、读保护等不可逆动作，应列进“一次性预授权范围”，写清烧哪一项、值是什么、为什么；用户说“开始闭环实施”即一并授权，闭环里不再单独问。用户明确拒绝在方案期预授权的，只在安全包络里登记该动作，不列入预授权范围，执行到该动作时按 4.3 单独询问；这是合法方案，`check_contract.py` 不因此拒绝批准。
 - 一次性口头授权，自方案批准起在整个执行期间有效，人离开电脑也有效；无 TTL、无 renew-auth、无逐动作 human_present 矩阵。
-- 合同 `.agents/contracts/active/<slug>.json`（本机不提交，由 `.agents/.gitignore` 的 `/contracts/` 忽略；仅 `hardware` target 需要）：slug、target、target_kind、授权范围、用户口头授权原话摘要、时间、探针 SN（泛指链路标识：调试探针 SN、USB/adb 序列号、串口的 USB 序列号或 VID:PID、网络目标的主机地址；没有稳定标识时，由用户确认只接了一个；用户口头确认前为 unbound）、目标板 UID、身份级别 `identity_level`（`unbound` → `bound`，或降级为 `probe-only`，附原因与时间，见 4.3）、`identity_hold`（身份异常时的硬件暂停标记）、`uid_checked_session`（哪个会话已复读过身份）、台架状态（用户口头认定：功率级/执行器是否断电等）、safety 规范化哈希、plan 引用、revoked、低危动作变更日志、`irreversible_grants`（单次不可逆授权记录：`action_id`、精确参数值、用户原话摘要、时间、是否已消费；不属于 `safety`，不参与 safety 哈希）。
-- **合同只能由 `run_tool.py` 子命令创建和修改**：`--create`、`--confirm-probe`、`--bind-identity`、`--rebind`、`--set-bench`、`--log-low-hazard`、`--authorize-irreversible`、`--revoke`、`--archive`，全部留痕；项目里有 `verify-<target>` 时用项目里的 `run_tool.py`，还没有时（刚批准、生成前就放弃或 re-plan）用插件目录里的 `scripts/run_tool.py`，插件这份只处理不碰板的合同子命令（`--create`、`--confirm-probe`、`--set-bench`、`--revoke`、`--archive`），不执行任何板级动作；每次修改后由 `run_tool` 同步重算并写回 `.agents/local/contracts/<slug>.sha256`；AI 不得直接 Edit 合同。
+- 合同 `.agents/contracts/active/<slug>.json`（本机不提交，由 `.agents/.gitignore` 的 `/contracts/` 忽略；仅 `hardware` target 需要）：slug、target、target_kind、授权范围、用户口头授权原话摘要、时间、链路标识：`link_id`（字符串或 null：调试探针 SN、USB/adb 序列号、适配器的 USB 序列号或 VID:PID、串口名、网络目标的主机地址等）与 `link_confirm_mode`（`id` = 用具体 `link_id` 确认；`single` = 无稳定标识，用户确认只接了一个，此时 `link_id` 为 null；`null` = 未确认）；`link_confirmed` 为派生布尔（`link_confirm_mode != null`），不单独维护；未确认前为 unbound、目标板 UID（`uid_quality=none` 时不适用）、身份级别 `identity_level`（`unbound` → `bound`，或降级/无 UID 时为 `link-only`，附原因与时间，见 4.3）、`identity_hold`（身份异常时的硬件暂停标记）、`uid_checked_session`（哪个会话已复读过身份）、台架状态（用户口头认定：功率级/执行器是否断电等）、safety 规范化哈希、plan 引用、revoked、低危动作变更日志、`irreversible_grants`（单次不可逆授权记录：`action_id`、精确参数值、用户原话摘要、时间、是否已消费；不属于 `safety`，不参与 safety 哈希）。
+- **合同只能由 `run_tool.py` 子命令创建和修改**：`--create`、`--confirm-link`（确认链路标识：`--link-id <id>`；无稳定标识时省略，记 `link_confirm_mode: single`；`--confirm-probe`/`--probe-sn` 保留为兼容别名）、`--bind-identity`、`--rebind`、`--set-bench`、`--log-low-hazard`、`--authorize-irreversible`、`--revoke`、`--archive`、`--status`、`--clear-halt`，全部留痕；项目里有 `verify-<target>` 时用项目里的 `run_tool.py`，还没有时（刚批准、生成前就放弃或 re-plan）用插件目录里的 `scripts/run_tool.py`，插件这份只处理不碰板的合同子命令（`--create`、`--confirm-link`（兼容 `--confirm-probe`）、`--set-bench`、`--revoke`、`--archive`），不执行任何板级动作；每次修改后由 `run_tool` 同步重算并写回 `.agents/local/contracts/<slug>.sha256`；AI 不得直接 Edit 合同。
 - 合同摘要（SHA-256）存 `.agents/local/contracts/<slug>.sha256`；`run_tool` 每次校验，不一致则整份合同失效并记日志。
 - 同一 `hardware` target 只允许一个 active 合同；新合同批准时旧合同归档/撤销。`software` target 不占名额、不建合同。
 - 用户可随时口头撤销：`run_tool --revoke` 把 `hardware` target 的合同标 `revoked: true`，阻止后续 `run_tool` 动作，只保留 `safe_stop`（在途动作等当前步骤结束，或由 `run_tool` 在步骤间检查撤销标志；不承诺物理瞬间停止）；AI 记录并通知用户。
-- weak UID（读到了但不能唯一标识这块板）：与“读不到 UID”同样处理，降级为 `probe-only` 继续，见 4.3。是否 weak 由安全包络的 `target.uid_quality` 声明（`unique | weak`），随方案批准，不靠运行时猜。
+- weak UID（读到了但不能唯一标识这块板）：与“读不到 UID”同样处理，降级为 `link-only` 继续，见 4.3。`target.uid_quality` 取值 `unique | weak | none`（`none` 表示不提供 UID，跳过 UID 流程），随方案批准，不靠运行时猜。
 - 台架状态变更（如用户说“现在断电了”）：由 AI 运行 `run_tool --set-bench` 更新并记日志。
 
 ### 4.2 verify.json、安全包络与授权失效
 - `plan.md` 的 `embstack-safety` 块是批准时安全包络的唯一真源；合同只存它的规范化哈希。
 - `verify.json`（在 `verify-<target>` 内，带 `schema_version` 与 `target_kind`）拆两块：
-  - `safety`：与 `plan.md` 安全包络一致的高危动作白名单（`action_id` 列表）、数值限值、禁做项、授权范围、`safe_stop` 动作、`target.block_device`、`target.uid_quality`；按规范化 JSON 计算哈希，必须与合同一致（`software` target 的 `safety` 可为空对象，不做合同比对）。预授权的不可逆动作在授权范围里以结构化条目列出（`action_id`、精确参数值、原因；参数值不得为 T 或依赖未确认 T），`run_tool` 同时校验动作和参数值；
+  - `safety`：与 `plan.md` 安全包络一致的高危动作白名单（`action_id` 列表）、数值限值、禁做项、授权范围、`safe_stop` 动作、`target.block_device`、`target.uid_quality`、`target.link_kind`（可选，随 safety 哈希，不参与运行时匹配）；按规范化 JSON 计算哈希，必须与合同一致（`software` target 的 `safety` 可为空对象，不做合同比对）。预授权的不可逆动作在授权范围里以结构化条目列出（`action_id`、精确参数值、原因；参数值不得为 T 或依赖未确认 T），`run_tool` 同时校验动作和参数值；
   - `protocol_sha256`（协议文件路径与哈希）：独立字段，不在 `safety` 内，不参与授权哈希；不一致时只警告并记录；
-  - `actions`：动作登记（`action_id`、name、脚本路径、sha256、`hazard: none|high`、`touches: none|probe|target`、`effects` 列表：read/attach/write/erase/reset/halt/flash/program/actuate、参数 schema、`depends_on`、`protection_check`、`irreversible_kind`（`otp | fuse | read_protection | bootloader_no_recovery`；`irreversible: true` 必须带其中之一，没有则拒绝）。
+  - `actions`：动作登记（`action_id`、name、脚本路径、sha256、`hazard: none|high`、`touches: none|probe|target`、`effects` 列表：read/attach/write/erase/reset/halt/flash/program/actuate、`link_mode: probe|direct`、参数 schema、`depends_on`、`protection_check`、`irreversible_kind`（`otp | fuse | read_protection | bootloader_no_recovery`；`irreversible: true` 必须带其中之一，没有则拒绝）。
   - `mcp_readonly`：允许直接使用的只读 MCP 工具白名单及确认依据（不 attach/halt/reset 的才可列入）。增删 `mcp_readonly` 条目记入合同低危变更日志（`software` target 记 `.agents/local/<slug>.json`），并在下次汇报告知用户；变更类工具名拦截优先于白名单，即使被误列进白名单也照样拦截。
 - `action_id` 是 `safety` 白名单与 `actions` 的关联键；`run_tool` 按 `action_id` 匹配白名单；唯一例外是 `irreversible` 动作凭合同的 `irreversible_grants` 单次授权执行（见 4.3）。
-- `create-verification-skill` 只校验/生成 `verify.json` 的 `safety`，不静默改写；`hardware` target 必须生成/校验标准动作 `read_uid`（以及带执行器的 target 的 `safe_stop`），并报告白名单与 actions 的差集（`irreversible` 动作未预授权、未进白名单属于合法差集，单独列出，不算 safety 漂移，不静默删除或改写）。与合同不一致 → 合同失效，口头重新授权。
+- `create-verification-skill` 只校验/生成 `verify.json` 的 `safety`，不静默改写；`hardware` target 必须生成/校验：带执行器的 target 的 `safe_stop`；`target.uid_quality` 为 `unique | weak` 时的标准动作 `read_uid`（`none` 时不生成、不要求）；`probe_enum` 仅在调试探针类链路上可选生成（不生成时 `run_tool` 不查找探针，直接用合同里的 `link_id`）。并报告白名单与 actions 的差集（`irreversible` 动作未预授权、未进白名单属于合法差集，单独列出，不算 safety 漂移，不静默删除或改写）。与合同不一致 → 合同失效，口头重新授权。
 - 三条变更路径：
   - (a) `verify.json` safety 意外漂移 → 从 `plan.md` 恢复并重新生成合同（口头重新授权）；
   - (b) 有意新增/修改高危动作或安全包络 → 更新 `plan.md` 安全包络 → 回设计评审 + 重新批准 → 新合同。唯一例外：执行中途才发现必须做的 `irreversible` 动作，可先登记进 `verify.json.actions`（标 `irreversible: true`），但未获单次授权前不能执行，按 4.3 办；这一步不改 `verify.json.safety` 和 `plan.md`，不触发 safety 哈希失效；
@@ -217,32 +239,40 @@
 
 ### 4.3 run_tool.py
 - 只执行 `verify.json` 登记且哈希匹配的动作；动作必须是 CLI/SDK 脚本；只有 MCP 暴露的硬件操作必须提供 CLI wrapper 或明确报错“不支持”，不留隐形缺口。
-- 指定探针：每个碰目标板的动作，由 `run_tool` 把合同里的探针 SN 传给脚本，脚本用它指定探针。工具不支持指定 SN 的，运行前先枚举，只接了一个探针且 SN 与合同一致才执行。
+- 链路类别（按动作决定）：`verify.json.actions.<id>.link_mode` 取 `probe`（走可枚举的调试探针链路）或 `direct`（不做探针枚举，直接把合同里的 `link_id` 或空值传给脚本，适用于 CAN FD/串口/OTA/网络链路）；不写时默认：`verify.json` 顶层有 `probe_enum` 则为 `probe`，否则 `direct`。`safe_stop` 必须显式写 `link_mode`（走 CAN 等非调试探针链路写 `direct`），避免同一 target 同时有 J-Link 和 CAN 时被拿去枚举探针。`link_mode=probe` 的动作由 `run_tool` 把链路的探针 SN（或空）通过 stdin `link_id`/`probe_sn` 与 `EMBSTACK_LINK_ID`/`EMBSTACK_PROBE_SN` 传给脚本；`direct` 动作只传合同的 `link_id`（可为空，空表示用户确认单连接），脚本自己用默认端口/地址。
+- 普通动作（`link_mode=probe`）选链路：`verify.json.supports_probe_sn`（动作级可覆盖）为真时传合同 `link_id`（为空则传空）；为假时运行前用 `probe_enum` 枚举：只枚举到一个就用它（与合同 `link_id` 有值且不一致则拒绝），零个或多个则拒绝并提示人工确认。`direct` 动作不枚举。
 - **`safe_stop` 始终可用**：只要求动作已登记、脚本 sha256 匹配。合同缺失、归档、撤销或失效，身份 unbound，台架状态未登记，`identity_hold`，会话不匹配，方案状态，都不阻止它，只记日志。
-  - 用哪个探针：取同 target 最近一份记录过探针 SN 的合同（含 archive）；从没记录过，或工具不支持指定 SN 时，只枚举到一个探针就用它；它的 SN 与记录对不上时，停机后提示人确认是否真的停住，没停住就断电。仍无法确定时报错，并要求人立即断电。
-  - 锁的处理：探针锁无心跳时直接接管；锁被仍在运行的动作占用时，先终止那个动作再停机。占用者是 `irreversible` 动作时不强行终止，立即要求人断开功率级电源，等它结束后马上停机；占用者是另一个 `safe_stop` 时等它完成。
+  - `safe_stop` 必须显式声明 `link_mode`（create/static_check 强制，不靠推断）。用哪个链路标识按这个优先级：
+    - 第一步看当前 active 合同自身：`single` 且无 `link_id` → 直接传空、不枚举、不取归档旧标识（脚本用默认连接），停机后提示人确认；有 `link_id` → 记为记录标识（`direct` 直接传它；`probe` 且 `supports_probe_sn=true` 传它，不支持指定时进入枚举）。active 合同缺失（不存在/已归档/被替换）时才回退：取同 target 最近一份有 `link_id` 的归档合同的 `link_id`（没有则记录标识为空）。
+    - `direct`：传记录标识（可为空），不枚举。
+    - `probe` 且 `supports_probe_sn=true`：记录标识非空就传它，不枚举；为空时枚举，恰好一个就用它，零个或多个则报错并要求人立即断电。
+    - `probe` 且 `supports_probe_sn=false`：运行前枚举。恰好一个：有记录标识且不一致时仍用它停机，然后提示人确认是否真的停住、没停住就断电；一致或没有记录则直接用。零个或多个：记录标识无法指定给工具，一律报错并要求人立即断电。
+  - 锁的处理：target 动作锁无心跳时直接接管；锁被仍在运行的动作占用时，先终止那个动作再停机。占用者是 `irreversible` 动作时不强行终止，立即要求人断开功率级电源，等它结束后马上停机；占用者是另一个 `safe_stop` 时等它完成。
   - 唯一例外是 `run_tool.py` 自身哈希不匹配（执行的代码不可信），此时要求人立即断电。
-- 其他动作校验：方案状态（`approved`/`executing` 放行；`acceptance-pending` 只放行只读动作和身份复读；其余状态拒绝）、合同存在且未 revoked、未处于 `identity_hold`（处于时只放行只读动作和身份复读）、合同摘要一致、safety 哈希一致、探针 SN 锁、`verify.json.tool_sha256` 与当前 `run_tool.py` 一致（不一致硬阻断，提示运行 maintain 重绑）、`protocol_sha256`（不一致警告并记录）、会话来源。`software` target 跳过方案状态、合同、safety 哈希、探针锁与 UID/SN 校验，仍做 `tool_sha256`、会话来源、动作登记、脚本 sha256、`depends_on` 与参数限值校验；`protocol_sha256` 若存在仍按警告处理。
+- 其他动作校验：方案状态（`approved`/`executing` 放行；`acceptance-pending` 只放行只读动作和身份复读；其余状态拒绝；身份复读在 `uid_quality=none` 时不存在）、合同存在且未 revoked、未处于 `identity_hold`（处于时只放行只读动作和身份复读）、合同摘要一致、safety 哈希一致、target 动作锁、`verify.json.tool_sha256` 与当前 `run_tool.py` 一致（不一致硬阻断，提示运行 maintain 重绑）、`protocol_sha256`（不一致警告并记录）、会话来源。`software` target 跳过方案状态、合同、safety 哈希、动作锁与 UID/链路标识校验，仍做 `tool_sha256`、会话来源、动作登记、脚本 sha256、`depends_on` 与参数限值校验；`protocol_sha256` 若存在仍按警告处理。
 - 会话来源：hook 用 stdin JSON 的 `session_id`；主代理/子代理执行 `run_tool` 时取环境 `CLAUDE_CODE_SESSION_ID`，若环境有 `CLAUDE_CODE_CHILD_SESSION`（或 stdin 字段标明为子会话）则视为父会话的一部分；环境无会话 id 时取 `.agents/local/sessions/` 下最近更新的一份并记日志，一份都没有则拒绝硬件动作。
-- 探针 SN 锁：文件 `.agents/local/locks/<target>.lock`，owner + 时间戳 + 心跳；TTL 大于单动作最大超时（默认 30 分钟，可在 `verify.json` 配置）；每次调用续期；过期且无心跳可接管并记日志。
-- **unbound 两阶段规则**（unbound 指合同 `identity_level=unbound`，即既没绑定也没降级，或探针 SN 未确认；区别于 T 数值）：合同 unbound 时，除 `safe_stop` 外只允许 `read_uid` 和探针枚举，且台架状态必须是功率级/执行器断电、不 halt/不复位目标。其余所有改变板子状态、驱动执行器、烧录、reset/halt 的动作必须身份级别为 `bound` 或 `probe-only`，且探针 SN 已确认。绑定流程与结果记日志。
-- **UID 读不到时的降级规则**：`run_tool --bind-identity` 自己执行已登记的 `read_uid`，不接受调用方传入结果；脚本输出结构化结果和连接证据（IDCODE、芯片型号或 bootloader 应答）。分三种结果写入合同：
-  - `ok`（读到 UID）：`target.uid_quality=unique` 时绑定 UID，身份级别 `bound`；`weak` 时记下读到的值，按下一条降级；
-  - `unavailable`（脚本明确返回该结果，并且连接证据与 target 一致；适用于芯片没有 UID、接口读不出、读回全 0/全 F）：探针 SN 已确认且台架状态已登记时，自动降级为 `probe-only`，用“探针 SN + 台架状态”作身份依据，继续执行合同内已批准的全部动作（含烧录和执行器动作；数值限值、`safe_stop`、`protection_check` 照旧）。AI 在对话里告知一次并记日志，不等用户回复；`acceptance.md` 列明本次是降级执行；
-  - `link_fail`（连不上目标）：属于连接故障，不降级；硬件暂停、软件继续。超时、非零退出、输出无法解析、没有连接证据或证据与 target 不符，一律按 `link_fail`。
-  - 身份异常暂停：读到的 UID 与合同不符（含 weak UID 的值变了），或合同已经 `bound` 后来却返回 `unavailable` → `run_tool` 在合同写 `identity_hold`，软件继续，请用户确认。复读一致就自动解除。
-  - 解除暂停或换板：用户口头确认后用 `--rebind` 重新判定一次，并重新确认台架状态，不用重新批准方案。`ok` 重新绑定；`unavailable` 降为 `probe-only`；`link_fail` 保持暂停。
-  - 身份复读：`run_tool` 在本会话第一次执行改变板子状态的动作前自动复读一次，一致则记入 `uid_checked_session`；`--set-bench` 会清掉这个记录。复读得到 `link_fail` 就拒绝这次动作，下次动作再试。功率级上电时不能复读（见 4.5），放行并记日志。
-  - `probe-only` 之后又读到 UID（`uid_quality=unique`）→ 升级为 `bound` 并记日志。探针 SN 未确认时不降级，保持 `unbound`。
-  - 已知局限：`probe-only` 分不出同一探针下被换过的同型号板子，换板由用户告知。
+- target 动作锁（原探针 SN 锁，按 target 互斥，不依赖探针存在）：文件 `.agents/local/locks/<target>.lock`，owner + 时间戳 + 心跳；TTL 大于单动作最大超时（默认 30 分钟，可在 `verify.json` 配置）；每次调用续期；过期且无心跳可接管并记日志。
+- **unbound 两阶段规则**（unbound 指合同 `identity_level=unbound`：链路标识还没确认；或 `uid_quality=unique/weak` 时 UID 既没绑定也没降级；或 `uid_quality=none` 时链路已确认但台架还没登记为断电；区别于 T 数值）：合同 unbound 时，除 `safe_stop` 外只允许链路标识确认、`read_uid`（`uid_quality≠none` 时）和探针枚举，且台架状态必须是功率级/执行器断电、不 halt/不复位目标。其余所有改变板子状态、驱动执行器、烧录、reset/halt 的动作必须身份级别为 `bound` 或 `link-only`，且链路标识已确认（`--confirm-link --link-id <id>`，无稳定标识时 `--confirm-link` 不带 `--link-id` 记 `link_confirm_mode=single`；兼容别名 `--confirm-probe`/`--probe-sn`）。绑定流程与结果记日志。
+- **身份绑定与降级规则**（按 `target.uid_quality` 分两条路）：
+  - `uid_quality=unique | weak`：`verify.json.read_uid_evidence` 必须非空，列出所选读取渠道的连接证据字段名（调试口如 `idcode`/`chip_model`，bootloader 如 `bootloader`/`query_ack`，应用层/OTA 如 `can_ack`/`fw_version` 等），由 create-verification-skill 阶段一按渠道写好，`static_check`/`check_contract` 校验其存在；`run_tool` 只认这份声明，不写死 SWD 字段。`run_tool --bind-identity` 自己执行已登记的 `read_uid`，不接受调用方传入结果；脚本输出结构化结果和连接证据。分三种结果写入合同：
+    - `ok`（读到 UID）：`unique` 时绑定 UID，身份级别 `bound`；`weak` 时记下读到的值，按下一条降级；
+    - `unavailable`（脚本明确返回该结果，并且连接证据与 target 一致；适用于芯片没有 UID、接口读不出、读回全 0/全 F）：链路标识已确认且台架状态已登记时，自动降级为 `link-only`，用“链路标识 + 台架状态”作身份依据，继续执行合同内已批准的全部动作（含烧录和执行器动作；数值限值、`safe_stop`、`protection_check` 照旧）。AI 在对话里告知一次并记日志，不等用户回复；`acceptance.md` 列明本次是降级执行；
+    - `link_fail`（连不上目标）：属于连接故障，不降级；硬件暂停、软件继续。超时、非零退出、输出无法解析、没有连接证据或证据与 target 不符，一律按 `link_fail`。
+    - 身份异常暂停：读到的 UID 与合同不符（含 weak UID 的值变了），或合同已经 `bound` 后来却返回 `unavailable` → `run_tool` 在合同写 `identity_hold`，软件继续，请用户确认。复读一致就自动解除。
+    - 解除暂停或换板：用户口头确认后用 `--rebind` 重新判定一次，并重新确认台架状态，不用重新批准方案。`ok` 重新绑定；`unavailable` 降为 `link-only`；`link_fail` 保持暂停。
+    - 身份复读：`run_tool` 在本会话第一次执行改变板子状态的动作前自动复读一次，一致则记入 `uid_checked_session`；`--set-bench` 会清掉这个记录。复读得到 `link_fail` 就拒绝这次动作，下次动作再试。功率级上电时不能复读（见 4.5），放行并记日志。
+    - `link-only` 之后又读到 UID（`uid_quality=unique`）→ 升级为 `bound` 并记日志。链路标识未确认时不降级，保持 `unbound`。
+    - 已知局限：`link-only` 分不出同一链路下被换过的同型号板子，换板由用户告知。
+  - `uid_quality=none`：不生成 `read_uid`（登记了 `read_uid` 的 verify 直接报错），不走 `--bind-identity`、不复读。状态迁移：`--create` 后合同为 `unbound`；`--confirm-link` 或 `--set-bench` 任一条命令执行后，若同时满足“`link_confirmed`（`link_confirm_mode` 为 `id` 或 `single`）+ 台架已登记且功率级/执行器均断电”，立即把 `identity_level` 置为 `link-only`（记 `identity_reason=uid_quality_none`）；重复调用幂等。若台架登记为 `power on` 或 `actuators on`，不迁移，保持 `unbound`，并提示先断电登记；之后改回断电再触发迁移。`uid_quality=none` 下 `--bind-identity`、`--rebind` 明确拒绝。`link-only` 后按 4.3 放行台架动作，无 UID 复读。若之后想改用 UID，必须回设计改 `safety.target.uid_quality` 并重新批准。
+  - 链路变更：再次 `--confirm-link` 得到的 (`link_id`, `link_confirm_mode`) 与合同已记录的不同，视为换链路。换链路前台架必须已登记为功率级/执行器断电（否则拒绝）；变更判定按 `(link_id, link_confirm_mode)` 比较，变更后清空 `uid_checked_session`：`unique/weak` 下把 `identity_level` 重置为 `unbound`、清空 `target_uid`，需重新 `--bind-identity`（已 `bound` 的板换链路按换板处理，记日志）；`none` 下若台架为断电登记则保持/置为 `link-only`，否则 `unbound`。已有 `link_id` 时省略 `--link-id` 等于把链路改成单连接确认，同样按变更处理；不静默保留旧 `link_id` 又标 single。
   - **不可逆动作的授权**：方案阶段已预授权的 `irreversible` 动作（在 `safety` 授权范围里按 `action_id` + 精确参数值列出）直接执行，不再单独问。未预授权的（含用户拒绝在方案期预授权、或执行中途才发现必须做的）按下面办：
     - 执行中途新发现的，AI 先写脚本并在 `verify.json.actions` 登记（标 `hazard: high` 和合法 `irreversible_kind`），这是“高危必须回设计评审”的唯一例外；登记后仍不能执行。没有合法 `irreversible_kind` 的动作不算不可逆，一律回设计评审。
     - `run_tool` 发现 `irreversible` 动作不在预授权范围、也没有有效单次授权时，在动手前那一刻拒绝执行。AI 停下单独问用户：说清烧什么、为什么、不可逆后果是什么。
     - 用户明确同意后，运行 `run_tool --authorize-irreversible`（带 `action_id` 和精确参数值）：`run_tool` 校验该 `action_id` 已在 `verify.json.actions`、带合法 `irreversible_kind`，把这次授权写进合同的 `irreversible_grants` 并重算合同摘要；记录同时包含当时该动作脚本的 sha256，执行时脚本变了该授权作废、重新询问。它不属于 `safety`，不改 `verify.json.safety` 和 `plan.md`，不触发 safety 哈希失效。
     - 单次授权只对应这一个 `action_id` 和这一组精确参数值，用一次就失效；动作开始执行即标已消费，失败或超时后重试要重新询问；参数值或 `action_id` 不符一律拒绝。
     - 用户不同意就记 `blocked-physical:` 并继续做别的。
-    - 单次授权只解除“未预授权”这一道拦截，不绕过合同有效性、身份（`unbound`/`identity_hold`）、探针、台架、方案状态、safety 数值限值、禁做项、未确认 T 依赖和 `protection_check` 等其余检查。`probe-only` 下同样按这条规则办。
-- 枚举探针不连接目标板，要覆盖所用工具可能连到的所有适配器；枚举失败时，由用户确认只接了一个探针和一块板，确认后可放行不支持指定 SN 的工具。
+    - 单次授权只解除“未预授权”这一道拦截，不绕过合同有效性、身份（`unbound`/`identity_hold`）、链路标识、台架、方案状态、safety 数值限值、禁做项、未确认 T 依赖和 `protection_check` 等其余检查。`link-only` 下同样按这条规则办。
+- 枚举探针不连接目标板，要覆盖所用工具可能连到的所有适配器；枚举失败时，由用户确认只接了一个探针和一块板，确认后可放行不支持指定标识的工具。`link_mode=direct` 的动作和无 `probe_enum` 的目标（例如 OTA/CAN 链路）不枚举，链路标识由用户确认或从适配器信息得到。
 - 未设置即 absent：没有 `verify.json` 或没有登记该动作时，`run_tool` 明确报 absent，不执行任何替代操作。
 - 动作执行前后若声明了 `protection_check`，由 `run_tool` 检查；触发则立即调用已登记的 `safe_stop`；`safe_stop` 失败则停止全部硬件动作并要求人工立即断电。
 - `--revoke` 标记撤销，阻止后续 `run_tool` 动作，只保留 `safe_stop`（撤销后仍要能停机）。
@@ -250,7 +280,7 @@
 
 ### 4.4 碰板动作范围
 - 会改变板子状态、驱动执行器或可能 attach/halt/reset 目标的操作必须走 `run_tool.py` 登记动作。
-- 真正只读白名单（列探针、读日志、查询状态等不 attach / 不 halt / 不 reset / 不改时钟的操作）可直接用只读 MCP（仅限 `verify.json.mcp_readonly` 白名单内）或只读命令，不需登记；读寄存器/内存若需 attach 或 halt 会改变目标运行状态、不算只读，必须走 `run_tool` 登记动作（unbound 阶段除 `read_uid` 外不放行）。
+- 真正只读白名单（列探针、读日志、查询状态等不 attach / 不 halt / 不 reset / 不改时钟的操作）可直接用只读 MCP（仅限 `verify.json.mcp_readonly` 白名单内）或只读命令，不需登记；读寄存器/内存若需 attach 或 halt 会改变目标运行状态、不算只读，必须走 `run_tool` 登记动作（unbound 阶段除 `read_uid`（`uid_quality=none` 时无）和链路标识确认外不放行）。
 - 设计阶段只允许上述真正只读查询，且仅在用户已说明台架安全时。
 - AI 需要新动作时自己写脚本并在 `verify.json` 登记：低危立即生效并记日志；高危必须回设计评审并重新批准（见 4.2 三条路径）；`irreversible` 动作中途发现的例外见 4.3，登记后仍需用户单次授权。
 - 编译/静态检查/不碰板的构建不属于碰板动作，不登记。
@@ -302,15 +332,15 @@
 
 - 环境检查（Python、Git、bash/Git Bash；缺 Python 时明确要求安装，因为守卫和 `run_tool` 依赖它）。
 - 子代理模型路由（schema 允许值或继承省略；大/中/小预算；中转站映射提醒）；其余可配置项参考 pstack 的 setup 做法（独立配置文件、可重复运行、差分预览）。
-- 协作规范模板（通用规范 + 个性化章节，个性化从现有 CLAUDE.md 预填，用户确认后写入；含回复语言跟随用户、中文说人话、术语对照、编号问题格式、`downgraded:`、weak 与 `probe-only` 的定义）。
+- 协作规范模板（通用规范 + 个性化章节，个性化从现有 CLAUDE.md 预填，用户确认后写入；含回复语言跟随用户、中文说人话、术语对照、编号问题格式、`downgraded:`、weak、链路标识与 `link-only`（原 probe-only）的定义）。
 - 落点：写独立文件 `~/.claude/rules/embstack.md`（Claude Code 官方全局规则目录，每个新会话自动加载；pstack 的 Claude Code 适配同样写 `~/.claude/rules/pstack-models.md`）。setup 自己的内容只写这个规则文件，不往 `CLAUDE.md` 写入或做块替换；只有下面的“冲突处理”经用户单次授权后才改冲突处。若用户设置了 `CLAUDE_CONFIG_DIR`，规则目录、插件清单和会话记录都改从该目录取（官方文档规定）。
 - 方案阶段可自动写入的文件清单：提供默认模板，用户可增删，写入同一个规则文件（内容见 3.7）。
 - 冲突处理：遇到已有的全局规则或设置文件（`~/.claude/rules/`、`CLAUDE.md`、`settings.json` 等）与 setup 写入内容或文件清单冲突时，逐项说明冲突与差异（如 `CLAUDE.md` 的“未同意前不改文件”与文件清单冲突），询问用户意见：用户自行修改，或单次授权 AI 修改。未获授权前不允许修改这些文件。
   - 单次授权只对展示过的那份差异、那几个文件有效，用一次就失效；重跑 setup、差异有变化、回退都要重新授权。
   - 改之前先备份到 `~/.claude/embstack-backup/`（不放在 `rules/` 下，否则备份会被当成规则加载），并记录改了什么；`--remove` 时告诉用户哪些改动可以回退。
   - `settings.json` 只做 JSON 合并，不整份覆盖。
-- 可选项（不算冲突，用户同意才加）：在 `settings.json` 放行方案目录写入，省去手动权限模式下的逐次确认；自动接受编辑的权限模式下不需要。写用户设置用 `Edit(.agents/plans/**)`，只在从项目根启动会话时生效；写项目设置用 `Edit(/.agents/plans/**)`。这条放行是常驻的，不限方案阶段；不放行 `.agents/local/`，里面有合同摘要和探针锁。
-- 流程：与现有规则/CLAUDE.md/settings 冲突说明（逐项给出差异；用户自行修改或单次授权 AI 修改，未授权不修改）→ dry-run diff + 备份 → 明确授权 → 原子覆盖写入 `embstack.md`（带版本标记、无 frontmatter；覆盖写入只用于这个文件）→ 提示开新会话 → 可选推荐 `create-verification-skill`。`--remove` 单独运行，直接删除 `embstack.md`。
+- 可选项（不算冲突，用户同意才加）：在 `settings.json` 放行方案目录写入，省去手动权限模式下的逐次确认；自动接受编辑的权限模式下不需要。写用户设置用 `Edit(.agents/plans/**)`，只在从项目根启动会话时生效；写项目设置用 `Edit(/.agents/plans/**)`。这条放行是常驻的，不限方案阶段；不放行 `.agents/local/`，里面有合同摘要和动作锁。
+- 流程：与现有规则/CLAUDE.md/settings 冲突说明（逐项给出差异；用户自行修改或单次授权 AI 修改，未授权不修改）→ `preview`（dry-run diff + 备份，不改目标文件）→ 按 2.5 把将写入的规则全文、完整 diff 与逐项差异写到 `.agents/local/drafts/setup/`，把绝对路径、摘要和重点段告诉用户 → 明确授权 → `apply` 原子覆盖写入 `embstack.md`（带版本标记、无 frontmatter；覆盖写入只用于这个文件）→ 提示开新会话 → 可选推荐 `create-verification-skill`。用户要求修改后重新 `preview` 产生新的 `plan_id`。`--remove` 单独运行，直接删除 `embstack.md`。`setup_rules.py` 的写入子命令名为 `apply`（`commit` 保留为兼容别名，文档里不再用 `commit` 以免被误认为 git commit）。
 
 ## 7. automate-me
 
@@ -323,14 +353,15 @@
 
 - unittest：
   - 守卫：作用域统一（项目标记 + 会话标记 + 子会话）、第二个会话进入后第一个会话仍被拦截、拦截族、嵌套 shell、powershell/cmd、只放行哈希匹配 run_tool.py、只读放行、dd/adb/fastboot 子命令规则（`dd of=/dev/sdb` 被拦、`dd of=/dev/sda` 被拦并警告、`dd of=./x.img` 放行、无 `of=` 放行）、缺解释器对工具族 fail-closed / 其它放行警告、解析错误疑似才 fail-closed、MCP 作用域与 `mcp_readonly` 白名单匹配（变更类工具名拦截优先于白名单）。
-  - run_tool.py：无合同、合同 revoked、unbound 两阶段放行/拒绝矩阵、UID 不可用或 weak 时降级 `probe-only` 并放行合同内动作、`link_fail` 不降级、探针 SN 未确认不降级、已 `bound` 后读不到不降级、UID 不匹配拒绝、safety 哈希变更整个合同失效、规范化 JSON 哈希稳定、低危动作新增不影响授权、低危脚本哈希不符拒绝、按 touches/effects 误标高危被拒（含 attach）、高危动作新增走三条路径、探针 SN 不匹配、会话不匹配与子会话、无会话 id 回退/拒绝、锁互斥/续期/过期接管、tool_sha256 不匹配硬阻断、protocol_sha256 警告、合同摘要篡改失效、合同只能经受控子命令修改且修改后摘要同步重算、`depends_on` 未确认 T 拒绝、`software` target 跳过合同/探针锁且能跑通闭环、blocked-physical 继续、探针枚举失败人工确认、未设置 absent、`--revoke`、`--set-bench`、`--bind-identity`、`--log-low-hazard`、safe_stop 触发与无 safe_stop 时停止并要求断电、protection_check 故障注入。
-  - setup：写 `~/.claude/rules/embstack.md`（首次创建、覆盖、备份、diff、幂等、`--remove` 删除、无 frontmatter）；冲突处理（未授权不改 `CLAUDE.md`/`settings.json`；授权后只改被授权的差异，差异变化后旧授权失效；`settings.json` 合并后原有条目不丢；备份不落在 `rules/` 下）；`CLAUDE_CONFIG_DIR` 生效时落点跟随；方案阶段可写文件清单模板可增删并写入规则文件。
+  - run_tool.py：无合同、合同 revoked、unbound 两阶段放行/拒绝矩阵、UID 不可用或 weak 时降级 `link-only` 并放行合同内动作、`link_fail` 不降级、链路标识未确认不降级、已 `bound` 后读不到不降级、UID 不匹配拒绝、safety 哈希变更整个合同失效、规范化 JSON 哈希稳定、低危动作新增不影响授权、低危脚本哈希不符拒绝、按 touches/effects 误标高危被拒（含 attach）、高危动作新增走三条路径、链路标识 `link_id` 不匹配/变更后清 `uid_checked_session` 与身份重置、`link_mode=direct` 不枚举探针且 safe_stop 走 CAN 可用、`read_uid_evidence` 按应用层证据校验且 `unavailable` 触发 `link-only`、会话不匹配与子会话、无会话 id 回退/拒绝、锁互斥/续期/过期接管、tool_sha256 不匹配硬阻断、protocol_sha256 警告、合同摘要篡改失效、合同只能经受控子命令修改且修改后摘要同步重算、`depends_on` 未确认 T 拒绝、`software` target 跳过合同/动作锁且能跑通闭环、blocked-physical 继续、探针枚举失败人工确认、未设置 absent、`--revoke`、`--set-bench`、`--bind-identity`、`--confirm-link`/`--link-id`（含 `--confirm-probe`/`--probe-sn` 兼容别名，插件副本同样接受 `--confirm-link`）、`--log-low-hazard`、safe_stop 触发与无 safe_stop 时停止并要求断电（direct/probe 两种链路、合同缺失/撤销/归档、`single` 模式）、protection_check 故障注入；`uid_quality=none` 迁移（confirm 与 set-bench 任意顺序、幂等、power on 不迁移、`--bind-identity`/`--rebind` 被拒、登记 read_uid 被拒）。
+  - setup：写 `~/.claude/rules/embstack.md`（首次创建、覆盖、备份、diff、幂等、`--remove` 删除、无 frontmatter、`apply` 与 `commit` 别名等价）；冲突处理（未授权不改 `CLAUDE.md`/`settings.json`；授权后只改被授权的差异，差异变化后旧授权失效；`settings.json` 合并后原有条目不丢；备份不落在 `rules/` 下）；`CLAUDE_CONFIG_DIR` 生效时落点跟随；方案阶段可写文件清单模板可增删并写入规则文件。
   - 方案阶段：`check_contract.py` 在“未决问题”非空时拒绝批准；`compact_reminder.py` 只对会话标记匹配的会话注入，并按方案状态给出正确的重读文件。
-  - `safe_stop` 可用性：合同缺失、归档、撤销、失效，unbound 的新合同，从没记录过探针 SN（单探针可用、多探针报错并要求断电），`identity_hold`，会话不匹配，验收状态，残留锁，锁被运行中的动作占用，每种情况都按 4.3 执行；占用者是 `irreversible` 动作时不强行终止；`run_tool.py` 哈希不匹配时拒绝并要求断电。
+  - `safe_stop` 可用性：合同缺失、归档、撤销、失效，unbound 的新合同，`link_mode=direct` 传合同 `link_id`/空值不枚举、`probe` 且 `supports_probe_sn=true` 传记录标识/无标识时枚举单探针可用/零个或多个报错断电、`probe` 且 `supports_probe_sn=false` 枚举单探针与记录不一致仍停机并提示/多个报错断电、active 合同为 `single` 且归档合同有 `link_id` 时传空不取归档旧 ID、active 缺失时回退最近归档 `link_id`、`identity_hold`，会话不匹配，验收状态，残留锁，锁被运行中的动作占用，每种情况都按 4.3 执行；占用者是 `irreversible` 动作时不强行终止；`run_tool.py` 哈希不匹配时拒绝并要求断电。
   - 插件目录的 `run_tool.py`：没有 `verify-<target>` 时能创建、撤销、归档合同，执行板级动作被拒。
   - 方案状态限制：`acceptance-pending` 下烧录/驱动被拒，只读和身份复读放行；返工回 `executing` 后恢复。
-  - 不可逆动作：方案阶段预授权的 `irreversible` 动作按参数值匹配后直接执行，值不符被拒；未预授权的在动手前拒绝，AI 停下询问，同意后经 `--authorize-irreversible` 记入合同再执行，不同意记 `blocked-physical:` 并继续；单次授权写入前后 safety 哈希不变、合同保持有效；只可用一次，第二次被拒；换参数值或换 `action_id` 被拒；动作开始即标已消费，失败或超时后重试被拒、须重新询问；换参数值、换 `action_id` 或动作脚本 sha256 变化均被拒；`--authorize-irreversible` 对未登记动作或无合法 `irreversible_kind` 的动作拒绝；单次授权不绕过 `unbound`、`identity_hold`、`acceptance-pending`、合同失效或撤销、safety 数值限值、禁做项、未确认 T 依赖和 `protection_check`；中途新登记的 `irreversible` 动作登记后、授权前被拒，授权后可执行；用户拒绝预授权、只登记进白名单的方案可正常批准；`probe-only` 下同规则。
-  - 身份与降级补充：`read_uid` 超时、乱输出、缺连接证据都按 `link_fail`；`probe-only` 下超限值和依赖未确认 T 的动作仍拒绝；`identity_hold` 下只放行 `safe_stop`、只读和身份复读，复读一致自动解除；`--rebind` 三种结果；本会话首个改变状态的动作前自动复读、`--set-bench` 后重新复读、复读 `link_fail` 拒绝该次动作、功率级上电时跳过并记日志；`probe-only` 升级为 `bound`；多探针且工具不支持指定 SN 时拒绝；无 SN 的链路按用户确认放行；缺 `target.uid_quality` 拒绝批准；没有 `verify-<target>` 时能创建合同。
+  - 草稿先展示：setup 的 `preview` 后、create 阶段一、maintain 提出 safety 变更时，草稿文件存在且内容包含完整规则/安全包络/diff；`AskUserQuestion` 的问题文本引用的草稿与文件一致；草稿确认后保留在 `.agents/local/drafts/`；`.agents/local/drafts/` 跨阶段可写且不被 `.gitignore` 提交。
+  - 不可逆动作：方案阶段预授权的 `irreversible` 动作按参数值匹配后直接执行，值不符被拒；未预授权的在动手前拒绝，AI 停下询问，同意后经 `--authorize-irreversible` 记入合同再执行，不同意记 `blocked-physical:` 并继续；单次授权写入前后 safety 哈希不变、合同保持有效；只可用一次，第二次被拒；换参数值或换 `action_id` 被拒；动作开始即标已消费，失败或超时后重试被拒、须重新询问；换参数值、换 `action_id` 或动作脚本 sha256 变化均被拒；`--authorize-irreversible` 对未登记动作或无合法 `irreversible_kind` 的动作拒绝；单次授权不绕过 `unbound`、`identity_hold`、`acceptance-pending`、合同失效或撤销、safety 数值限值、禁做项、未确认 T 依赖和 `protection_check`；中途新登记的 `irreversible` 动作登记后、授权前被拒，授权后可执行；用户拒绝预授权、只登记进白名单的方案可正常批准；`link-only` 下同规则。
+  - 身份与降级补充：`read_uid` 超时、乱输出、缺连接证据都按 `link_fail`；`link-only` 下超限值和依赖未确认 T 的动作仍拒绝；`identity_hold` 下只放行 `safe_stop`、只读和身份复读，复读一致自动解除；`--rebind` 三种结果；本会话首个改变状态的动作前自动复读、`--set-bench` 后重新复读、复读 `link_fail` 拒绝该次动作、功率级上电时跳过并记日志；`link-only` 升级为 `bound`；多探针且工具不支持指定标识时拒绝；无 SN 的链路按用户确认放行；`uid_quality=none` 时不生成/不要求 `read_uid`，`--confirm-link` + 断电台架登记后直接 `link-only`，无 UID 复读，超限值和依赖未确认 T 的动作仍拒绝；无 `probe_enum` 时不做探针枚举直接跑（如 OTA/CAN 链路）；缺 `target.uid_quality` 拒绝批准；没有 `verify-<target>` 时能创建合同。
   - 设计状态机与交接：drafting/awaiting-user 续做、approved/executing 无合同（硬件暂停、软件继续）、哈希不匹配启动即停、多 approved/acceptance-pending 方案选择/新建任务、新会话进入 acceptance-pending 走验收流程、同 target 旧计划待验收时批准前提示、CRLF 哈希稳定、acceptance-pending 写入（state.json 与 acceptance.md 一起提交）、返工 acceptance-pending→executing、approved/executing 中途放弃→abandoned、accepted 写入与归档时机、re-plan 回设计。
   - Git：dirty 检查只排除 3.2 第 7 步列出的文件（不排除整个 plan 目录）、有其他未批准方案时不挡住本方案批准、追加路径里的文件单独列出、干净仓库首次设计后批准 dirty 检查通过且 `.agents/.gitignore` 被提交、`.agents/.gitignore` 前导 `/` 不误忽略 verify 子目录、`git check-ignore`、非 git 降级、upstream 冻结、有/无 dev 分支规则。
   - automate-me 生成入口与插件根解析；create/maintain verify（旧 schema 迁移、`.cursor/skills` 迁移、features 卡片与验收标准映射、safety 与 plan 一致性、标准动作生成与差集报告、`target_kind` 判定）；check_diff_guard / check_contract；Windows 路径与命令。
@@ -362,7 +393,7 @@
 1. 仓库用 `dev` 日常开发、`main` 只发 release；`upstream` 只存基线。
 2. 口头授权一次，整个方案执行期间有效，人离开也有效；不做 TTL / renew-auth / 逐动作 human_present。
 3. 只有会改变板子状态或驱动执行器的动作必须走 `run_tool.py` 登记；真正只读查询可直接用工具或只读 MCP。
-4. 授权只绑定 `safety`（高危白名单 + 数值限值 + 禁做项 + 授权范围）+ 探针 SN + 板 UID（读不到时见第 15 条；换同型号板子口头确认后重新绑定）+ 台架状态；低危动作新增不影响授权；safety 变化则整份合同失效。
+4. 授权只绑定 `safety`（高危白名单 + 数值限值 + 禁做项 + 授权范围）+ 链路标识 `link_id` + 板 UID（读不到或 `uid_quality=none` 时见第 15、20 条；换同型号板子口头确认后重新绑定）+ 台架状态；低危动作新增不影响授权；safety 变化则整份合同失效。
 5. Git：项目规范优先，插件默认只兜底。
 6. 两个设计 skill：`design-assisted`、`design-wish`，共用公共流程；支持手动调用；大/小任务 AI 先判断，难判断并进首轮问题；两种模式用户可改判；判定不含硬件风险。
 7. 方案文件放 `.agents/plans/` 并提交仓库；调研报告、评审记录、草案、预览本地不提交；执行授权合同放 `.agents/contracts/active/` 本地不提交。
@@ -373,7 +404,10 @@
 12. 授权记录放本地不提交；批准后同会话交接。
 13. 一份 `plan.md` 对应一个验证目标（一份 `verify-<target>`）；“多板”指不同种类板/目标，同型号多块实体板共用一个 `verify-<target>`；需要多板联合或混合类型的任务拆成多个计划。
 14. setup 的全局规则落点写 `~/.claude/rules/embstack.md`（Claude Code 官方全局规则目录，每个新会话自动加载；与 pstack 的 `~/.claude/rules/pstack-models.md` 同款做法，便于频繁修改）；setup 自己的内容不写进 `CLAUDE.md`，遇到冲突按第 17 条处理。
-15. 板子读不到 UID 时允许降级继续：告知用户后以“探针 SN + 台架状态”作身份依据，不暂停硬件闭环（细则见 4.3）。
+15. 板子读不到 UID 时允许降级继续：告知用户后以“链路标识 + 台架状态”作身份依据，不暂停硬件闭环（v18 起 `link-only`，细则见 4.3）。
 16. 方案阶段可自动写入的文件清单写入全局规则文件（setup 提供默认模板、用户可增删），并规定必须落盘的时机；只对通过插件进入的方案阶段生效。
 17. setup 遇到既有全局规则或设置文件（`~/.claude/rules/`、`CLAUDE.md`、`settings.json` 等）冲突时，询问用户：用户自行修改，或用户单次授权 AI 修改；未获授权前不修改。
 18. 不可逆动作（OTP、熔丝、读保护）：方案阶段已确定要做的列进一次性预授权范围（写清项目、精确参数值、原因），批准即授权，闭环里不再单独问；用户明确拒绝在方案期预授权的，以及执行中途才发现必须做的，动手前停下单独问用户（说清做什么、为什么、不可逆后果），明确同意后经 `--authorize-irreversible` 生成单次授权再执行，不同意记 `blocked-physical:` 并继续做别的。单次授权记录在合同里，不进 `safety`、不触发 safety 哈希失效；中途新发现的动作先登记进 `verify.json.actions`。
+19. 需要用户确认的草稿必须先让用户看到：完整草稿写到项目根下 `.agents/local/drafts/<主题>.md`（跨技能跨阶段可写的固定辅助目录）并在对话里给出绝对路径与摘要后再问确认；内容很短可同时贴对话；`preview` 的完整 diff 不得只给摘要；草稿确认后保留。
+20. 身份机制按目标声明的能力走（不假定调试探针或可读 UID）：`target.uid_quality` 取值 `unique | weak | none`；`none` 时不生成 `read_uid`、跳过 UID 绑定，确认链路标识并登记断电台架后进入 `link-only`；`read_uid` 的读取渠道不限调试口，证据字段由 `verify.json.read_uid_evidence` 按渠道声明；链路标识可为探针 SN、适配器序列号/VID:PID、串口名、主机地址等，无稳定标识时用户确认单连接；`probe_enum` 只在调试探针类链路可选，动作用 `link_mode: probe | direct` 决定是否走探针枚举；`probe-only` 更名为 `link-only`，动作锁按 target 互斥；合同字段 `link_id` + `link_confirm_mode`（派生 `link_confirmed`）；`--confirm-link`/`--link-id` 为规范命令（插件副本也接受），旧名作别名；链路变更清 UID 复读并重置身份。
+21. `setup_rules.py` 写入子命令改名 `apply`（保留 `commit` 兼容别名）；create-verification-skill 生成的 `golden_smoke.py` 查插件根要走 `resolve_plugin_root.py` 或兼容多层缓存目录，不再写死单层 glob。

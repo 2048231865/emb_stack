@@ -6,8 +6,17 @@
   "type": "object",
   "required": [
     "slug", "target", "target_kind", "created_at", "updated_at", "safety_sha256",
+    "link_id", "link_confirm_mode", "link_confirmed",
     "identity_level", "identity_hold", "revoked", "archived", "irreversible_grants"
   ],
+  "not": {
+    "anyOf": [
+      {"required": ["probe_sn"]},
+      {"required": ["probe_confirmed"]},
+      {"properties": {"identity_level": {"const": "probe-only"}}}
+    ],
+    "description": "v20 起不再接受旧合同字段 probe_sn/probe_confirmed/probe-only；读到旧合同 run_tool 明确报错，要求 --create 重建或 maintain 重绑"
+  },
   "properties": {
     "schema_version": {"type": "integer", "const": 1},
     "slug": {"type": "string", "minLength": 1},
@@ -29,25 +38,32 @@
         "plan_sha256": {"type": ["string", "null"]}
       }
     },
-    "probe_sn": {
+    "link_id": {
       "type": ["string", "null"],
-      "description": "探针/链路标识（调试探针 SN、USB/adb 序列号、串口 VID:PID、网络目标主机等）；用户确认只接一个且无稳定标识时为 null"
+      "description": "链路标识（调试探针 SN、USB/adb 序列号、适配器序列号或 VID:PID、串口名、网络主机地址等）；单连接确认（single）时为 null"
     },
-    "probe_confirmed": {"type": "boolean"},
-    "probe_sn_source": {"enum": ["user_sn", "single_confirmed", null]},
-    "probe_confirmed_at": {"type": ["string", "null"]},
+    "link_confirm_mode": {
+      "enum": ["id", "single", null],
+      "description": "id = 用具体 link_id 确认；single = 无稳定标识，用户确认只接了一个（link_id 为 null）；null = 未确认"
+    },
+    "link_confirmed": {
+      "type": "boolean",
+      "description": "派生布尔（= link_confirm_mode != null），不单独维护；读取时按 link_confirm_mode 派生，写入时同步"
+    },
+    "link_confirm_at": {"type": ["string", "null"]},
+    "link_confirm_note": {"type": ["string", "null"]},
     "target_uid": {"type": ["string", "null"]},
-    "identity_level": {"enum": ["unbound", "bound", "probe-only"]},
+    "identity_level": {"enum": ["unbound", "bound", "link-only"]},
     "identity_reason": {"type": ["string", "null"],
-                        "description": "probe-only 降级原因：uid_unavailable | weak_uid 等"},
+                        "description": "link-only / 降级原因：uid_unavailable | weak_uid | uid_quality_none 等"},
     "identity_updated_at": {"type": ["string", "null"]},
     "identity_evidence": {"type": ["object", "null"],
-                          "description": "最近一次 read_uid 的连接证据（idcode/chip/bootloader 等）"},
+                          "description": "最近一次 read_uid 的连接证据（字段集合来自 verify.json.read_uid_evidence，按读取渠道声明，不写死 SWD 字段）"},
     "identity_hold": {"type": "boolean", "description": "身份异常暂停标记；为 true 时只放行只读、read_uid 与 safe_stop"},
     "identity_hold_reason": {"type": ["string", "null"]},
     "identity_hold_at": {"type": ["string", "null"]},
     "uid_checked_session": {"type": ["string", "null"],
-                            "description": "哪个会话已复读过身份；--set-bench 会清掉"},
+                            "description": "哪个会话已复读过身份；--set-bench 和链路变更会清掉；uid_quality=none 时不参与"},
     "bench": {
       "type": ["object", "null"],
       "description": "台架状态（用户口头认定）",

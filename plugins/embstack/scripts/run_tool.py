@@ -4,7 +4,7 @@
 用法概览：
   run_tool.py run <action_id> [--params JSON] [--slug SLUG] [--session-id SID]
   run_tool.py --create --slug SLUG [--approval-words TEXT]
-  run_tool.py --confirm-probe --slug SLUG [--probe-sn SN]
+  run_tool.py --confirm-link --slug SLUG [--link-id ID]   （兼容别名 --confirm-probe / --probe-sn）
   run_tool.py --bind-identity --slug SLUG
   run_tool.py --rebind --slug SLUG [--power off|on] [--actuators off|on]
   run_tool.py --set-bench --slug SLUG --power off|on [--actuators off|on] [--note TEXT]
@@ -70,6 +70,10 @@ ALL_STATUSES = ("drafting", "awaiting-user", "approved", "executing",
 DEFAULT_LOCK_TTL = 1800
 DEFAULT_TIMEOUT = 300
 DEFAULT_SAFE_STOP_WAIT = 30
+LINK_MODES = ("probe", "direct")
+UID_QUALITIES = ("unique", "weak", "none")
+LEGACY_CONTRACT_KEYS = ("probe_sn", "probe_confirmed", "probe_sn_source",
+                        "probe_confirmed_at", "probe_confirm_note")
 SAFETY_FENCE_RE = re.compile(
     r"^[ \t]*```embstack-safety[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*$",
     re.MULTILINE | re.DOTALL,
@@ -839,6 +843,27 @@ def contract_digest(contract: dict) -> str:
     return json_hash(contract)
 
 
+def contract_link_confirmed(contract) -> bool:
+    """派生 link_confirmed（= link_confirm_mode != null）。"""
+    if not isinstance(contract, dict):
+        return False
+    if "link_confirm_mode" in contract:
+        return contract.get("link_confirm_mode") in ("id", "single")
+    return bool(contract.get("link_confirmed"))
+
+
+def legacy_contract_reason(contract) -> str | None:
+    """v20 之前的旧合同（probe_sn/probe_confirmed/probe-only）不再接受。"""
+    if not isinstance(contract, dict):
+        return None
+    if contract.get("identity_level") == "probe-only":
+        return "旧合同含 identity_level=probe-only"
+    present = [k for k in LEGACY_CONTRACT_KEYS if k in contract]
+    if present:
+        return f"旧合同含已废弃字段 {', '.join(present)}"
+    return None
+
+
 def load_contract_file(path: Path):
     data = load_json(path)
     if not isinstance(data, dict):
@@ -854,6 +879,10 @@ def load_active_contract(ctx: Ctx, slug: str):
     contract = load_contract_file(path)
     if contract is None:
         return None, "合同文件无法解析"
+    legacy = legacy_contract_reason(contract)
+    if legacy:
+        return contract, (f"{legacy}：v20 已改为 link_id/link_confirm_mode/link-only；"
+                          "请用 --create 重建合同，或运行 maintain-verification-skill 重绑")
     summary_path = ctx.summary_path(slug)
     try:
         recorded = read_text_normalized(summary_path).strip()
@@ -865,8 +894,8 @@ def load_active_contract(ctx: Ctx, slug: str):
 
 
 def save_active_contract(ctx: Ctx, slug: str, contract: dict) -> None:
-    now = now_iso()
-    contract["updated_at"] = now
+    contract["link_confirmed"] = contract_link_confirmed(contract)
+    contract["updated_at"] = now_iso()
     write_canonical_json(ctx.contract_path(slug), contract)
     atomic_write_text(ctx.summary_path(slug), contract_digest(contract) + "\n")
 
@@ -935,10 +964,11 @@ def create_contract(ctx: Ctx, slug: str, target: str, target_kind: str, approval
             "path": f".agents/plans/{slug}/plan.md",
             "plan_sha256": plan_sha,
         },
-        "probe_sn": None,
-        "probe_confirmed": False,
-        "probe_sn_source": None,
-        "probe_confirmed_at": None,
+        "link_id": None,
+        "link_confirm_mode": None,
+        "link_confirmed": False,
+        "link_confirm_at": None,
+        "link_confirm_note": None,
         "target_uid": None,
         "identity_level": "unbound",
         "identity_reason": None,
@@ -1151,14 +1181,48 @@ def script_supports_probe_sn(action: dict, verify: dict) -> bool:
     return True
 
 
-def latest_recorded_probe_sn(ctx: Ctx, target: str):
-    """取同 target 最近一份记录过探针 SN 的合同（含 archive）。返回 (sn, contract_slug)。"""
+def action_is_safe_stop(verify: dict, action_id: str, action: dict, safety=None) -> bool:
+    for sf in (safety, verify.get("safety") if isinstance(verify.get("safety"), dict) else None):
+        if isinstance(sf, dict):
+            ss = sf.get("safe_stop")
+            if isinstance(ss, list) and action_id in ss:
+                return True
+            if isinstance(ss, str) and action_id == ss:
+                return True
+    return isinstance(action, dict) and action.get("is_safe_stop") is True
+
+
+def resolve_link_mode(verify: dict, action_id: str, action: dict, safety=None):
+    """返回 (link_mode, error)。
+
+    - 显式 link_mode=probe|direct 直接使用。
+    - 省略时：verify 顶层有 probe_enum 则 probe，否则 direct。
+    - safe_stop 必须显式写 link_mode，缺失报错拒绝执行。
+    """
+    raw = action.get("link_mode")
+    if raw is not None:
+        if raw not in LINK_MODES:
+            return None, f"动作 {action_id} 的 link_mode 非法：{raw!r}（应为 probe | direct）"
+        return raw, None
+    if action_is_safe_stop(verify, action_id, action, safety):
+        return None, (f"safe_stop 动作 {action_id} 必须显式声明 link_mode（probe | direct），"
+                      "不靠推断；缺失则拒绝执行")
+    if verify.get("probe_enum"):
+        return "probe", None
+    return "direct", None
+
+
+def latest_recorded_link_id(ctx: Ctx, target: str):
+    """取同 target 最近一份记录过链路标识的合同（含 archive）。返回 (link_id, contract_slug)。"""
     best = None
     best_ts = -1.0
     for path, c in all_contracts(ctx):
         if c.get("target") != target:
             continue
-        sn = c.get("probe_sn")
+        sn = c.get("link_id")
+        if not isinstance(sn, str) or not sn.strip():
+            # 兼容旧归档合同
+            sn = c.get("probe_sn")
         if not isinstance(sn, str) or not sn.strip():
             continue
         ts = parse_iso(c.get("updated_at")) or parse_iso(c.get("archived_at")) or 0.0
@@ -1170,6 +1234,23 @@ def latest_recorded_probe_sn(ctx: Ctx, target: str):
             best_ts = ts
             best = (sn, c.get("slug"))
     return best if best else (None, None)
+
+
+def active_contracts_for_target(ctx: Ctx, target: str, slug=None):
+    """返回同 target 的 active 合同列表 [(path, contract)]（未归档/未删除的文件）。"""
+    out = []
+    if not ctx.active_dir.is_dir():
+        return out
+    for path in sorted(ctx.active_dir.glob("*.json")):
+        if slug and path.stem != slug:
+            continue
+        c = load_contract_file(path)
+        if not isinstance(c, dict):
+            continue
+        if c.get("target") != target or c.get("archived"):
+            continue
+        out.append((path, c))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1374,7 +1455,7 @@ def run_action_process(cmd, cwd: Path, env: dict, stdin_text: str, timeout: floa
         return -9, out or "", (err or "") + f"\n[run_tool] 动作超时（{timeout}s）", True
 
 
-def build_action_env(ctx: Ctx, verify: dict, action_id: str, probe_sn, slug, session_id,
+def build_action_env(ctx: Ctx, verify: dict, action_id: str, link_id, slug, session_id,
                      contract: dict | None = None):
     env = os.environ.copy()
     target = str(verify.get("target", ""))
@@ -1385,9 +1466,11 @@ def build_action_env(ctx: Ctx, verify: dict, action_id: str, probe_sn, slug, ses
         "EMBSTACK_SLUG": slug or "",
         "EMBSTACK_SESSION_ID": session_id or "",
     })
-    if probe_sn:
-        env["EMBSTACK_PROBE_SN"] = str(probe_sn)
+    if link_id:
+        env["EMBSTACK_LINK_ID"] = str(link_id)
+        env["EMBSTACK_PROBE_SN"] = str(link_id)
     else:
+        env.pop("EMBSTACK_LINK_ID", None)
         env.pop("EMBSTACK_PROBE_SN", None)
     if contract:
         if contract.get("target_uid"):
@@ -1403,11 +1486,12 @@ def build_action_env(ctx: Ctx, verify: dict, action_id: str, probe_sn, slug, ses
 
 
 def build_action_payload(ctx: Ctx, verify_dir: Path, verify: dict, action_id: str, params: dict,
-                         probe_sn, slug, session_id, contract: dict | None = None):
+                         link_id, slug, session_id, contract: dict | None = None):
     return {
         "action_id": action_id,
         "params": params,
-        "probe_sn": probe_sn,
+        "link_id": link_id,
+        "probe_sn": link_id,
         "target": verify.get("target"),
         "target_kind": verify.get("target_kind"),
         "project_root": str(ctx.root),
@@ -1461,7 +1545,7 @@ def build_check_cmd(verify_dir: Path, check: dict):
 
 
 def evaluate_protection(ctx: Ctx, verify_dir: Path, verify: dict, action_id: str, params: dict,
-                        probe_sn, checks, phase: str):
+                        link_id, checks, phase: str):
     """运行 protection_check。返回 (triggered, notes)。"""
     if not checks:
         return False, []
@@ -1481,7 +1565,7 @@ def evaluate_protection(ctx: Ctx, verify_dir: Path, verify: dict, action_id: str
             continue
         payload = {
             "action_id": action_id, "params": params, "phase": phase,
-            "probe_sn": probe_sn, "target": verify.get("target"),
+            "link_id": link_id, "probe_sn": link_id, "target": verify.get("target"),
             "project_root": str(ctx.root),
         }
         env = os.environ.copy()
@@ -1490,6 +1574,12 @@ def evaluate_protection(ctx: Ctx, verify_dir: Path, verify: dict, action_id: str
             "EMBSTACK_TARGET": str(verify.get("target", "")),
             "EMBSTACK_PROJECT_ROOT": str(ctx.root),
         })
+        if link_id:
+            env["EMBSTACK_LINK_ID"] = str(link_id)
+            env["EMBSTACK_PROBE_SN"] = str(link_id)
+        else:
+            env.pop("EMBSTACK_LINK_ID", None)
+            env.pop("EMBSTACK_PROBE_SN", None)
         rc, out, err, timed = run_action_process(
             cmd, verify_dir, env, canonical_json(payload), float(chk.get("timeout", 30)))
         is_trig = False
@@ -1552,40 +1642,70 @@ def halt_reason(ctx: Ctx):
 
 
 def find_safe_stop_action_id(verify: dict, action_id: str, action: dict):
-    safety = verify.get("safety") if isinstance(verify.get("safety"), dict) else {}
-    ss = safety.get("safe_stop")
-    if isinstance(ss, list):
-        return action_id in ss
-    if isinstance(ss, str) and action_id == ss:
-        return True
-    return action.get("is_safe_stop") is True
+    return action_is_safe_stop(verify, action_id, action)
 
 
-def determine_safe_stop_probe(ctx: Ctx, verify_dir: Path, verify: dict, action: dict):
-    """确定 safe_stop 用哪个探针。返回 (probe_sn, error, mismatch_note)。"""
+def resolve_safe_stop_recorded_link(ctx: Ctx, target: str):
+    """按 4.3 规则确定 safe_stop 的“记录标识”。
+
+    返回 (recorded_link, single_no_id, source)：
+      - 当前 active 合同存在（未归档）：用它自身的 link_id；若为 single 且无 link_id，
+        single_no_id=True（直接传空、不枚举、不取归档）。
+      - active 合同缺失时才回退最近一份有 link_id 的归档合同。
+    """
+    slug = getattr(ctx.args, "slug", None)
+    actives = active_contracts_for_target(ctx, target, slug=slug or None)
+    if actives:
+        chosen = actives[0][1]
+        link = chosen.get("link_id")
+        if not isinstance(link, str) or not link.strip():
+            link = chosen.get("probe_sn") if "link_id" not in chosen else None
+        link = link.strip() if isinstance(link, str) and link.strip() else None
+        mode = chosen.get("link_confirm_mode")
+        if mode == "single" and not link:
+            return None, True, "active-single"
+        return link, False, "active"
+    rec, _rec_slug = latest_recorded_link_id(ctx, target)
+    return rec, False, ("archive" if rec else "none")
+
+
+def determine_safe_stop_link(ctx: Ctx, verify_dir: Path, verify: dict, action: dict,
+                             link_mode: str):
+    """确定 safe_stop 用哪个链路标识。返回 (link_id, error, mismatch_note, note)。
+
+    规则见 plan §4.3：active 合同自身优先；active 缺失才回退归档；direct 不枚举；
+    probe+supports 记录标识非空传它否则枚举；probe+不支持指定时运行前枚举。
+    """
     target = str(verify.get("target") or "")
     supports = script_supports_probe_sn(action, verify)
-    rec_sn, _rec_slug = latest_recorded_probe_sn(ctx, target)
-    enum_ok, sns, enum_msg = False, [], None
-    need_enum = (not supports) or (rec_sn is None)
-    if need_enum:
-        enum_ok, sns, enum_msg = enumerate_probes(ctx, verify_dir, verify)
+    recorded, single_no_id, _source = resolve_safe_stop_recorded_link(ctx, target)
+
+    if single_no_id:
+        return None, None, None, "用户确认只接了这一个连接（single，无 link_id）：直接用默认连接停机，停机后请人确认是否真的停住"
+
+    if link_mode == "direct":
+        return recorded, None, None, None
+
+    # link_mode == "probe"
     if supports:
-        if rec_sn:
-            return rec_sn, None, None
+        if recorded:
+            return recorded, None, None, None
+        enum_ok, sns, enum_msg = enumerate_probes(ctx, verify_dir, verify)
         if enum_ok and len(sns) == 1:
-            return sns[0], None, None
+            return sns[0], None, None, None
         detail = f"枚举到 {len(sns)} 个探针" if enum_ok else (enum_msg or "无法枚举探针")
-        return None, f"从没记录过探针 SN，且{detail}，无法确定探针；请立即断电", None
-    # 不支持指定 SN：必须枚举且只接了一个
+        return None, f"没有记录链路标识，且{detail}，无法确定链路；请立即断电", None, None
+    # 不支持指定标识：必须枚举且只接了一个
+    enum_ok, sns, enum_msg = enumerate_probes(ctx, verify_dir, verify)
     if not enum_ok or not sns:
-        return None, f"工具不支持指定探针 SN，且无法枚举探针（{enum_msg or '无探针'}）；请立即断电", None
+        return None, f"工具不支持指定链路标识，且无法枚举探针（{enum_msg or '无探针'}）；请立即断电", None, None
     if len(sns) != 1:
-        return None, f"工具不支持指定探针 SN，且枚举到 {len(sns)} 个探针；仍无法确定，请立即断电", None
+        return None, f"工具不支持指定链路标识，且枚举到 {len(sns)} 个探针；仍无法确定，请立即断电", None, None
     note = None
-    if rec_sn and sns[0] != rec_sn:
-        note = f"探针 SN 与记录不一致（记录={rec_sn} 实际={sns[0]}）；停机后请人确认是否真的停住，没停住就立即断电"
-    return sns[0], None, note
+    if recorded and sns[0] != recorded:
+        note = (f"链路标识与记录不一致（记录={recorded} 实际={sns[0]}）；"
+                "停机后请人确认是否真的停住，没停住就立即断电")
+    return sns[0], None, note, None
 
 
 def acquire_safe_stop_lock(ctx: Ctx, target: str, ttl: float, safe_stop_id: str, slug,
@@ -1683,13 +1803,21 @@ def do_safe_stop(ctx: Ctx, verify_dir: Path, verify: dict, action_id: str, actio
     schema = action.get("params") if isinstance(action.get("params"), dict) else {}
     params = normalize_params_lenient(schema, params_raw)
 
-    probe_sn, perr, mismatch_note = determine_safe_stop_probe(ctx, verify_dir, verify, action)
+    link_mode, lmerr = resolve_link_mode(verify, action_id, action)
+    if lmerr:
+        set_halt(ctx, "safe_stop_link_mode_missing", target, lmerr)
+        emit(f"[run_tool] safe_stop 失败：{lmerr}；请立即断电", err=True)
+        return RC_REJECT
+    link_id, perr, mismatch_note, confirm_note = determine_safe_stop_link(
+        ctx, verify_dir, verify, action, link_mode)
     if perr:
-        set_halt(ctx, "safe_stop_probe_unknown", target, perr)
+        set_halt(ctx, "safe_stop_link_unknown", target, perr)
         emit(f"[run_tool] safe_stop 失败：{perr}", err=True)
         return RC_REJECT
     if mismatch_note:
         emit(f"[run_tool] 注意：{mismatch_note}", err=True)
+    if confirm_note:
+        emit(f"[run_tool] 提示：{confirm_note}")
 
     ttl = float(verify.get("lock_ttl_seconds", DEFAULT_LOCK_TTL))
     if wait_s is None:
@@ -1703,8 +1831,8 @@ def do_safe_stop(ctx: Ctx, verify_dir: Path, verify: dict, action_id: str, actio
 
     keeper = LockKeeper(lock_path, lock_data, ttl)
     keeper.start()
-    env = build_action_env(ctx, verify, action_id, probe_sn, slug, sid, None)
-    payload = build_action_payload(ctx, verify_dir, verify, action_id, params, probe_sn, slug, sid, None)
+    env = build_action_env(ctx, verify, action_id, link_id, slug, sid, None)
+    payload = build_action_payload(ctx, verify_dir, verify, action_id, params, link_id, slug, sid, None)
     cmd = build_script_cmd(script, action)
     timeout = float(timeout_override or action.get("timeout") or 60)
     rc, out, err, timed = run_action_process(cmd, ctx.root, env, canonical_json(payload), timeout)
@@ -1714,13 +1842,13 @@ def do_safe_stop(ctx: Ctx, verify_dir: Path, verify: dict, action_id: str, actio
         if mismatch_note:
             emit(f"[run_tool] 警告：{mismatch_note}", err=True)
         log_event(ctx.root, "safe_stop_done", action_id=action_id, target=target, slug=slug,
-                  probe_sn=probe_sn, result="ok")
+                  link_id=link_id, link_mode=link_mode, result="ok")
         emit(f"[run_tool] safe_stop 完成：{action_id}（target={target}）")
         return RC_OK
     set_halt(ctx, "safe_stop_failed", target, {"rc": rc, "timed_out": timed})
     emit("[run_tool] safe_stop 失败：停止全部硬件动作，请立即断电！", err=True)
     log_event(ctx.root, "safe_stop_done", action_id=action_id, target=target, slug=slug,
-              probe_sn=probe_sn, result="failed", rc=rc, timed_out=timed)
+              link_id=link_id, link_mode=link_mode, result="failed", rc=rc, timed_out=timed)
     return RC_REJECT
 
 
@@ -1750,24 +1878,25 @@ def bench_registered(bench) -> bool:
 
 def resolve_read_probe(ctx: Ctx, verify_dir: Path, verify: dict, action: dict, contract: dict | None):
     supports = script_supports_probe_sn(action, verify)
-    sn = contract.get("probe_sn") if contract else None
-    confirmed = bool(contract.get("probe_confirmed")) if contract else False
-    if supports and sn:
+    sn = contract.get("link_id") if contract else None
+    confirmed = contract_link_confirmed(contract) if contract else False
+    if supports:
+        # 支持指定链路标识：直接传合同 link_id（为空则传空），不枚举
         return sn, None
     enum_ok, sns, msg = enumerate_probes(ctx, verify_dir, verify)
     if enum_ok:
         if len(sns) == 1:
             if sn and sns[0] != sn:
-                return None, f"探针 SN 不匹配：合同={sn} 实际={sns[0]}"
+                return None, f"链路标识不匹配：合同={sn} 实际={sns[0]}"
             return sns[0], None
         if len(sns) == 0:
             if confirmed and sn is None:
                 return None, None
             return None, "没有枚举到探针"
-        return None, f"枚举到 {len(sns)} 个探针，无法确定用哪个；请先 --confirm-probe 指定 SN"
+        return None, f"枚举到 {len(sns)} 个探针，无法确定用哪个；请先 --confirm-link 指定 --link-id"
     if confirmed and sn is None:
         return None, None
-    return None, f"无法确定探针（{msg}）"
+    return None, f"无法确定链路（{msg}）"
 
 
 def run_read_uid(ctx: Ctx, verify_dir: Path, verify: dict, contract: dict | None, slug,
@@ -1782,6 +1911,11 @@ def run_read_uid(ctx: Ctx, verify_dir: Path, verify: dict, contract: dict | None
     action = actions.get("read_uid")
     if not isinstance(action, dict):
         return None, {}, "verify.json 未登记标准动作 read_uid"
+    required_keys = verify.get("read_uid_evidence")
+    if (not isinstance(required_keys, list) or not required_keys
+            or not all(isinstance(k, str) and k.strip() for k in required_keys)):
+        return None, {}, ("verify.json 缺 read_uid_evidence（uid_quality≠none 时必须声明读取渠道的连接证据字段名）；"
+                          "请用 maintain-verification-skill 补全")
     script, serr = resolve_action_script(verify_dir, action)
     if serr or script is None:
         return None, {}, f"read_uid 脚本无效：{serr}"
@@ -1817,7 +1951,7 @@ def run_read_uid(ctx: Ctx, verify_dir: Path, verify: dict, contract: dict | None
     rc, out, err, timed = run_action_process(cmd, ctx.root, env, canonical_json(payload), timeout)
     if keeper:
         keeper.stop_and_release()
-    base = {"probe_sn": probe_sn, "rc": rc}
+    base = {"link_id": probe_sn, "probe_sn": probe_sn, "rc": rc}
     if timed:
         return "link_fail", dict(base, result="link_fail", reason="read_uid 超时"), None
     if rc != 0:
@@ -1829,19 +1963,15 @@ def run_read_uid(ctx: Ctx, verify_dir: Path, verify: dict, contract: dict | None
     evidence = data.get("evidence")
     if not isinstance(evidence, dict):
         evidence = {}
-    # 连接证据校验
-    required_keys = verify.get("read_uid_evidence")
-    if isinstance(required_keys, list) and required_keys:
-        ev_ok = all(isinstance(evidence.get(k), str) and evidence.get(k).strip() for k in required_keys)
-    else:
-        ev_ok = any(isinstance(evidence.get(k), str) and evidence.get(k).strip()
-                    for k in ("idcode", "chip", "chip_model", "bootloader"))
+    # 连接证据校验：只认 verify.json.read_uid_evidence 声明的字段（无默认 SWD 字段）
+    ev_ok = all(isinstance(evidence.get(k), str) and evidence.get(k).strip() for k in required_keys)
     ev_target = evidence.get("target")
     if ev_ok and isinstance(ev_target, str) and ev_target.strip() and ev_target.strip() != target:
         ev_ok = False
         reason_ev = f"连接证据的 target={ev_target!r} 与 target={target!r} 不符"
     else:
-        reason_ev = "缺少连接证据（需要 idcode / chip / chip_model / bootloader 之一）"
+        reason_ev = ("缺少连接证据（read_uid_evidence 要求字段 "
+                     f"{required_keys} 全部非空）；按 link_fail 处理")
     info = dict(base, evidence=evidence, result=result, raw=data)
     if result == "link_fail":
         info["reason"] = str(data.get("reason") or "脚本报告 link_fail")
@@ -1878,7 +2008,7 @@ def apply_identity_result(contract: dict, safety: dict, outcome: str, info: dict
     msg = ""
     level = contract.get("identity_level") or "unbound"
     quality = uid_quality_from_safety(safety) or "unique"
-    probe_confirmed = bool(contract.get("probe_confirmed"))
+    link_confirmed = contract_link_confirmed(contract)
     bench_ok = bench_registered(contract.get("bench"))
 
     def set_hold(reason):
@@ -1906,54 +2036,54 @@ def apply_identity_result(contract: dict, safety: dict, outcome: str, info: dict
         msg = f"UID 读取 link_fail（{info.get('reason', '')}）：不降级，写入 identity_hold，硬件暂停"
     elif outcome == "unavailable":
         if level == "bound":
-            if is_bind_op and probe_confirmed and bench_ok:
-                contract["identity_level"] = "probe-only"
+            if is_bind_op and link_confirmed and bench_ok:
+                contract["identity_level"] = "link-only"
                 contract["identity_reason"] = "uid_unavailable"
                 clear_hold()
-                msg = "重新判定：读不到 UID（探针 SN 已确认且台架状态已登记），降为 probe-only"
+                msg = "重新判定：读不到 UID（链路标识已确认且台架状态已登记），降为 link-only"
             else:
                 set_hold("uid_unavailable_after_bound")
                 msg = "合同原本为 bound 但读不到 UID：写入 identity_hold，请用户确认"
-        elif level == "probe-only":
+        elif level == "link-only":
             if is_bind_op:
                 clear_hold()
-            msg = "UID 不可用：保持 probe-only"
+            msg = "UID 不可用：保持 link-only"
         else:  # unbound
-            if probe_confirmed and bench_ok:
-                contract["identity_level"] = "probe-only"
+            if link_confirmed and bench_ok:
+                contract["identity_level"] = "link-only"
                 contract["identity_reason"] = "uid_unavailable"
                 clear_hold()
-                msg = "UID 不可用：探针 SN 已确认且台架状态已登记，自动降级为 probe-only（探针 SN + 台架状态）"
+                msg = "UID 不可用：链路标识已确认且台架状态已登记，自动降级为 link-only（链路标识 + 台架状态）"
             else:
-                msg = "UID 不可用，但探针 SN 未确认或台架状态未登记：保持 unbound，不降级"
+                msg = "UID 不可用，但链路标识未确认或台架状态未登记：保持 unbound，不降级"
     elif outcome == "ok":
         uid = info.get("uid")
         if quality == "weak":
             prev = contract.get("target_uid")
-            if level in ("bound", "probe-only") and prev and prev != uid and not is_bind_op:
+            if level in ("bound", "link-only") and prev and prev != uid and not is_bind_op:
                 set_hold("weak_uid_changed")
                 msg = "weak UID 值发生变化：写入 identity_hold，请用户确认"
             else:
                 contract["target_uid"] = uid
                 if level == "bound":
                     # weak 不应为 bound；按降级处理
-                    if probe_confirmed and bench_ok:
-                        contract["identity_level"] = "probe-only"
+                    if link_confirmed and bench_ok:
+                        contract["identity_level"] = "link-only"
                         contract["identity_reason"] = "weak_uid"
                         clear_hold()
-                        msg = "weak UID：降级为 probe-only"
+                        msg = "weak UID：降级为 link-only"
                     else:
-                        msg = "weak UID：探针/台架未确认，保持现状"
-                elif probe_confirmed and bench_ok:
-                    contract["identity_level"] = "probe-only"
+                        msg = "weak UID：链路/台架未确认，保持现状"
+                elif link_confirmed and bench_ok:
+                    contract["identity_level"] = "link-only"
                     contract["identity_reason"] = "weak_uid"
                     clear_hold()
-                    msg = "weak UID 已记下，按降级规则处理为 probe-only"
+                    msg = "weak UID 已记下，按降级规则处理为 link-only"
                 elif is_bind_op:
-                    msg = "weak UID 已记下；探针 SN 未确认或台架状态未登记，保持 unbound，不降级"
+                    msg = "weak UID 已记下；链路标识未确认或台架状态未登记，保持 unbound，不降级"
                 else:
                     msg = "weak UID 已记下"
-                if is_bind_op and contract["identity_level"] in ("bound", "probe-only") and sid:
+                if is_bind_op and contract["identity_level"] in ("bound", "link-only") and sid:
                     contract["uid_checked_session"] = sid
         else:  # unique
             prev = contract.get("target_uid")
@@ -1969,7 +2099,7 @@ def apply_identity_result(contract: dict, safety: dict, outcome: str, info: dict
                     contract["target_uid"] = uid
                     clear_hold()
                     msg = "UID 复读一致"
-            elif level == "probe-only":
+            elif level == "link-only":
                 if prev and prev != uid and not is_bind_op:
                     set_hold("uid_mismatch")
                     msg = "读到 UID 与记录不一致：写入 identity_hold"
@@ -1978,7 +2108,7 @@ def apply_identity_result(contract: dict, safety: dict, outcome: str, info: dict
                     contract["identity_level"] = "bound"
                     contract["identity_reason"] = None
                     clear_hold()
-                    msg = "读到 UID（uid_quality=unique）：probe-only 升级为 bound"
+                    msg = "读到 UID（uid_quality=unique）：link-only 升级为 bound"
             else:  # unbound
                 if not is_bind_op:
                     if prev and prev != uid:
@@ -2083,30 +2213,27 @@ def find_matching_grant(contract: dict, action_id: str, params: dict, script_sha
     return None
 
 
-def resolve_probe_for_run(ctx: Ctx, verify_dir: Path, verify: dict, action: dict, contract: dict):
+def resolve_link_for_run(ctx: Ctx, verify_dir: Path, verify: dict, action: dict, contract: dict,
+                         link_mode: str):
+    """普通动作选链路（plan §4.3）。返回 (link_id, error)。"""
+    lk = contract.get("link_id") if contract else None
+    lk = lk.strip() if isinstance(lk, str) and lk.strip() else None
+    if link_mode == "direct":
+        return lk, None
     supports = script_supports_probe_sn(action, verify)
-    sn = contract.get("probe_sn")
-    confirmed = bool(contract.get("probe_confirmed"))
     if supports:
-        if sn:
-            return sn, None
-        enum_ok, sns, _msg = enumerate_probes(ctx, verify_dir, verify)
-        if enum_ok:
-            if len(sns) <= 1:
-                return (sns[0] if sns else None), None
-            return None, "用户确认只接了一个探针，但枚举到多个探针：拒绝执行"
-        if confirmed:
-            return None, None
-        return None, "探针未确认且无法枚举；请先 --confirm-probe"
+        # 支持指定链路标识：传合同 link_id（为空则传空），不枚举
+        return lk, None
+    single_confirmed = (contract or {}).get("link_confirm_mode") == "single"
     enum_ok, sns, msg = enumerate_probes(ctx, verify_dir, verify)
     if not enum_ok:
-        if confirmed and sn is None:
+        if single_confirmed and lk is None:
             return None, None
-        return None, f"工具不支持指定探针 SN，且探针枚举失败（{msg}）"
+        return None, f"工具不支持指定链路标识，且探针枚举失败（{msg}）"
     if len(sns) != 1:
-        return None, f"工具不支持指定探针 SN，要求只接一个探针；实际枚举到 {len(sns)} 个"
-    if sn and str(sns[0]) != str(sn):
-        return None, f"探针 SN 不匹配：合同={sn} 实际={sns[0]}"
+        return None, f"工具不支持指定链路标识，要求只接一个探针；实际枚举到 {len(sns)} 个，请人工确认"
+    if lk and str(sns[0]) != lk:
+        return None, f"链路标识不匹配：合同={lk} 实际={sns[0]}"
     return sns[0], None
 
 
@@ -2117,7 +2244,7 @@ def resolve_probe_for_run(ctx: Ctx, verify_dir: Path, verify: dict, action: dict
 
 def hardware_gate_check(ctx: Ctx, slug, state, verify_dir: Path, verify: dict, target: str,
                         target_kind: str, action_id: str, action: dict, params: dict, sid, session: dict):
-    """返回 (rc, msg, data)。rc 非 None 表示拒绝。data={contract, safety, probe_sn, grant}。"""
+    """返回 (rc, msg, data)。rc 非 None 表示拒绝。data={contract, safety, link_id, grant}。"""
     if not isinstance(state, dict):
         return RC_REJECT, "缺少方案状态 state.json", None
     status = str(state.get("status", "")).lower()
@@ -2162,8 +2289,12 @@ def hardware_gate_check(ctx: Ctx, slug, state, verify_dir: Path, verify: dict, t
     if json_hash(verify_safety) != contract_safety_sha:
         return RC_REJECT, "verify.json 的 safety 与合同 safety 哈希不一致：整份合同失效；请从 plan.md 恢复并重新生成合同", None
     quality = uid_quality_from_safety(safety)
-    if quality not in ("unique", "weak"):
-        return RC_REJECT, "安全包络缺少合法 target.uid_quality（unique|weak）", None
+    if quality not in UID_QUALITIES:
+        return RC_REJECT, "安全包络缺少合法 target.uid_quality（unique|weak|none）", None
+    actions_cfg = verify.get("actions") if isinstance(verify.get("actions"), dict) else {}
+    if quality == "none" and "read_uid" in actions_cfg:
+        return (RC_REJECT,
+                "uid_quality=none 的 target 不得登记 read_uid 动作；请从 verify.json 移除 read_uid 并重算 safety 流程", None)
 
     readonly = is_readonly_action(action)
     is_read_uid = action_id == "read_uid"
@@ -2184,29 +2315,38 @@ def hardware_gate_check(ctx: Ctx, slug, state, verify_dir: Path, verify: dict, t
 
     bench = contract.get("bench")
     level = contract.get("identity_level") or "unbound"
+    if level not in ("unbound", "bound", "link-only"):
+        return RC_REJECT, f"合同 identity_level 非法：{level!r}", None
     if level == "unbound":
         if not bench_off(bench):
             return RC_REJECT, "unbound 阶段台架状态必须已登记为功率级/执行器断电（--set-bench --power off --actuators off）", None
         if not (is_read_uid or readonly):
-            return RC_REJECT, "unbound 阶段（含探针 SN 未确认）除 safe_stop 外只允许 read_uid 和探针枚举", None
+            if quality == "none":
+                return (RC_REJECT,
+                        "unbound 阶段（uid_quality=none：链路标识未确认，或台架未登记断电）除 safe_stop 外"
+                        "只允许只读动作与链路确认（--confirm-link）", None)
+            return RC_REJECT, "unbound 阶段（含链路标识未确认）除 safe_stop 外只允许 read_uid、只读动作和探针枚举", None
         if is_read_uid:
             eff = set(action.get("effects") or [])
             if eff & {"halt", "reset", "write", "erase", "flash", "program", "actuate"}:
                 return RC_REJECT, "unbound 阶段的 read_uid 不允许 halt/reset/写目标", None
     else:
-        if not contract.get("probe_confirmed"):
-            return RC_REJECT, "探针 SN 未确认：请先运行 --confirm-probe", None
+        if not contract_link_confirmed(contract):
+            return RC_REJECT, "链路标识未确认：请先运行 --confirm-link（--link-id <id>，单连接时省略）", None
         if action.get("touches") == "target" and not readonly and not is_read_uid and not bench_registered(bench):
             return RC_REJECT, "台架状态未登记：请先用 --set-bench 记录功率级/执行器状态", None
 
-    probe_sn = None
+    link_mode, lmerr = resolve_link_mode(verify, action_id, action, safety)
+    if lmerr:
+        return RC_REJECT, lmerr, None
+    link_id = None
     if action.get("touches") != "none":
-        probe_sn, perr2 = resolve_probe_for_run(ctx, verify_dir, verify, action, contract)
+        link_id, perr2 = resolve_link_for_run(ctx, verify_dir, verify, action, contract, link_mode)
         if perr2:
             return RC_REJECT, perr2, None
 
-    # 本会话第一次执行改变板子状态的动作前自动复读 UID
-    if (level in ("bound", "probe-only") and not readonly and not is_read_uid
+    # 本会话第一次执行改变板子状态的动作前自动复读 UID（uid_quality=none 时不复读、uid_checked_session 不参与）
+    if (quality != "none" and level in ("bound", "link-only") and not readonly and not is_read_uid
             and contract.get("uid_checked_session") != sid):
         if isinstance(bench, dict) and bench.get("power") == "on":
             log_event(ctx.root, "uid_reread_skipped_power_on", slug=slug, action_id=action_id, session=sid)
@@ -2253,11 +2393,11 @@ def hardware_gate_check(ctx: Ctx, slug, state, verify_dir: Path, verify: dict, t
                         save_active_contract(ctx, slug, contract)
                         log_event(ctx.root, "identity_hold", slug=slug, reason="uid_mismatch", session=sid)
                         return RC_REJECT, f"UID 与合同不符（合同={prev_uid} 读到={uid}）：写入 identity_hold，请用户确认", None
-                    if level == "probe-only":
+                    if level == "link-only":
                         contract["identity_level"] = "bound"
                         contract["identity_reason"] = None
                         log_event(ctx.root, "identity_upgrade", slug=slug, to="bound", session=sid)
-                        emit("[run_tool] probe-only 读到 UID：升级为 bound（已记日志）")
+                        emit("[run_tool] link-only 读到 UID：升级为 bound（已记日志）")
                     contract["target_uid"] = uid
                     contract["identity_hold"] = False
                     contract["identity_hold_reason"] = None
@@ -2266,11 +2406,11 @@ def hardware_gate_check(ctx: Ctx, slug, state, verify_dir: Path, verify: dict, t
                     contract["identity_evidence"] = {k: v for k, v in info.items() if k != "raw"}
                     save_active_contract(ctx, slug, contract)
                     log_event(ctx.root, "uid_reread_ok", slug=slug, action_id=action_id, session=sid)
-            else:  # probe-only + unavailable
+            else:  # link-only + unavailable
                 contract["uid_checked_session"] = sid
                 contract["identity_hold"] = False
                 save_active_contract(ctx, slug, contract)
-                log_event(ctx.root, "uid_reread_unavailable_probe_only", slug=slug, action_id=action_id, session=sid)
+                log_event(ctx.root, "uid_reread_unavailable_link_only", slug=slug, action_id=action_id, session=sid)
 
     grant = None
     if action_is_irreversible(action):
@@ -2297,7 +2437,7 @@ def hardware_gate_check(ctx: Ctx, slug, state, verify_dir: Path, verify: dict, t
                 return (RC_REJECT,
                         f"高危动作 {action_id} 未在安全包络白名单内：高危动作必须回设计评审并重新批准", None)
 
-    return None, None, {"contract": contract, "safety": safety, "probe_sn": probe_sn, "grant": grant}
+    return None, None, {"contract": contract, "safety": safety, "link_id": link_id, "grant": grant}
 
 
 def trigger_protection_response(ctx: Ctx, verify_dir: Path, verify: dict, plan_safety, target_kind: str,
@@ -2407,7 +2547,7 @@ def cmd_run(ctx: Ctx, action_id, params_raw) -> int:
 
     contract = None
     plan_safety = verify.get("safety") if isinstance(verify.get("safety"), dict) else {}
-    probe_sn = None
+    link_id = None
     grant = None
     if target_kind == "hardware":
         rc, msg, data = hardware_gate_check(ctx, slug, state, verify_dir, verify, target,
@@ -2416,7 +2556,7 @@ def cmd_run(ctx: Ctx, action_id, params_raw) -> int:
             return reject(ctx, msg, action_id=action_id, slug=slug)
         contract = data["contract"]
         plan_safety = data["safety"]
-        probe_sn = data["probe_sn"]
+        link_id = data["link_id"]
         grant = data.get("grant")
         if action_id == "read_uid":
             outcome, info, rerr = run_read_uid(ctx, verify_dir, verify, contract, slug, sid)
@@ -2446,7 +2586,7 @@ def cmd_run(ctx: Ctx, action_id, params_raw) -> int:
     wait_s = getattr(ctx.args, "wait", None)
     if protection:
         triggered, notes = evaluate_protection(ctx, verify_dir, verify, action_id, params,
-                                               probe_sn, protection, "before")
+                                               link_id, protection, "before")
         for n in notes:
             log_event(ctx.root, "protection_check", slug=slug, action_id=action_id, phase="before", note=n)
         if triggered:
@@ -2479,8 +2619,8 @@ def cmd_run(ctx: Ctx, action_id, params_raw) -> int:
         lock_keeper = LockKeeper(lock_path, lock_data, ttl)
         lock_keeper.start()
 
-    env = build_action_env(ctx, verify, action_id, probe_sn, slug, sid, contract)
-    payload = build_action_payload(ctx, verify_dir, verify, action_id, params, probe_sn, slug, sid, contract)
+    env = build_action_env(ctx, verify, action_id, link_id, slug, sid, contract)
+    payload = build_action_payload(ctx, verify_dir, verify, action_id, params, link_id, slug, sid, contract)
     if grant is not None:
         payload["irreversible_grant"] = {
             "action_id": grant.get("action_id"), "authorized_at": grant.get("authorized_at"),
@@ -2500,14 +2640,14 @@ def cmd_run(ctx: Ctx, action_id, params_raw) -> int:
     post_notes = []
     if protection:
         post_triggered, post_notes = evaluate_protection(ctx, verify_dir, verify, action_id, params,
-                                                         probe_sn, protection, "after")
+                                                         link_id, protection, "after")
         for n in post_notes:
             log_event(ctx.root, "protection_check", slug=slug, action_id=action_id, phase="after", note=n)
 
     log_event(ctx.root, "action_run", slug=slug, action_id=action_id, target=target,
               target_kind=target_kind, session=sid, rc=rc, timed_out=timed,
               duration_ms=int((time.time() - started) * 1000), hazard=action.get("hazard"),
-              touches=action.get("touches"), probe_sn=probe_sn,
+              touches=action.get("touches"), link_id=link_id, probe_sn=link_id,
               irreversible=action_is_irreversible(action), grant_consumed=grant is not None,
               post_protection_triggered=post_triggered)
 
@@ -2576,6 +2716,47 @@ def update_bench(ctx: Ctx, slug: str, contract: dict, power: str, actuators, not
     return bench
 
 
+def uid_quality_for_slug(ctx: Ctx, slug: str, contract=None):
+    plan_path = ctx.plan_dir(slug) / "plan.md"
+    if plan_path.is_file():
+        safety, perr = extract_plan_safety(read_text_normalized(plan_path))
+        if not perr:
+            q = uid_quality_from_safety(safety)
+            if q:
+                return q
+    target = (contract or {}).get("target")
+    if target:
+        _vd, verify = find_verify_dir(ctx.root, str(target))
+        if isinstance(verify, dict):
+            q = uid_quality_from_safety(verify.get("safety"))
+            if q:
+                return q
+    return None
+
+
+def migrate_none_identity(ctx: Ctx, slug: str, contract: dict):
+    """uid_quality=none 的迁移：link_confirmed + 台架已登记断电 -> link-only。返回 (changed, message)。"""
+    quality = uid_quality_for_slug(ctx, slug, contract)
+    if quality != "none":
+        return False, None
+    if not contract_link_confirmed(contract):
+        return False, None
+    bench = contract.get("bench")
+    if not bench_registered(bench):
+        return False, "uid_quality=none：链路已确认，但台架状态未登记；请先用 --set-bench 登记功率级/执行器断电"
+    if not bench_off(bench):
+        return False, (f"uid_quality=none：台架登记为 power={bench.get('power')} "
+                       f"actuators={bench.get('actuators')}，未断电，保持 unbound；"
+                       "请先断电并用 --set-bench 登记")
+    if (contract.get("identity_level") == "link-only"
+            and contract.get("identity_reason") == "uid_quality_none"):
+        return False, None
+    contract["identity_level"] = "link-only"
+    contract["identity_reason"] = "uid_quality_none"
+    contract["identity_updated_at"] = now_iso()
+    return True, "uid_quality=none：链路已确认且台架已登记断电 -> identity_level=link-only（链路标识 + 台架状态）"
+
+
 def cmd_create(ctx: Ctx) -> int:
     slug = require_slug(ctx)
     if not slug:
@@ -2599,6 +2780,13 @@ def cmd_create(ctx: Ctx) -> int:
     safety, perr = extract_plan_safety(plan_text)
     if perr:
         return reject(ctx, perr, op="create", slug=slug)
+    if uid_quality_from_safety(safety) == "none":
+        _vd, _vfy = find_verify_dir(ctx.root, str(target))
+        _acts = (_vfy or {}).get("actions") if isinstance(_vfy, dict) else {}
+        if isinstance(_acts, dict) and "read_uid" in _acts:
+            return reject(ctx, "uid_quality=none 的 target 不得登记 read_uid 动作；"
+                               "请先从 verify.json.actions 移除 read_uid 再创建合同",
+                          op="create", slug=slug)
     approval_words = getattr(ctx.args, "approval_words", None)
     if not approval_words and isinstance(state, dict):
         approval_words = state.get("approval_words")
@@ -2606,11 +2794,14 @@ def cmd_create(ctx: Ctx) -> int:
     if not approval_words:
         return reject(ctx, "缺少 --approval-words（用户口头授权原话摘要）", op="create", slug=slug)
 
-    # 同 slug 已存在有效 active 合同：要求先撤销/归档
+    # 同 slug 已存在有效 active 合同：要求先撤销/归档（旧 v20 前合同直接归档重建）
     existing, _invalid = load_active_contract(ctx, slug)
     if existing is not None:
         if existing.get("revoked"):
             archive_contract(ctx, slug, existing, reason="replaced by new contract")
+        elif legacy_contract_reason(existing):
+            archive_contract(ctx, slug, existing, reason="legacy contract rebuilt by --create")
+            log_event(ctx.root, "contract_legacy_rebuilt", slug=slug, target=target)
         else:
             return reject(ctx, f"slug {slug} 已有 active 合同；请先 --revoke / --archive 再创建",
                           op="create", slug=slug)
@@ -2641,35 +2832,70 @@ def cmd_create(ctx: Ctx) -> int:
     return RC_OK
 
 
-def cmd_confirm_probe(ctx: Ctx) -> int:
+def cmd_confirm_link(ctx: Ctx) -> int:
     slug = require_slug(ctx)
     if not slug:
         return RC_USAGE
     contract, err = require_active_contract(ctx, slug)
     if err:
-        return reject(ctx, err, op="confirm-probe", slug=slug)
-    raw = getattr(ctx.args, "probe_sn", None)
-    sn = str(raw).strip() if raw is not None else ""
-    if sn:
-        contract["probe_sn"] = sn
-        contract["probe_sn_source"] = "user_sn"
-    else:
-        contract["probe_sn"] = None
-        contract["probe_sn_source"] = "single_confirmed"
-    contract["probe_confirmed"] = True
-    contract["probe_confirmed_at"] = now_iso()
-    contract["probe_confirm_note"] = getattr(ctx.args, "note", None)
+        return reject(ctx, err, op="confirm-link", slug=slug)
+    raw = getattr(ctx.args, "link_id", None)
+    link_id = str(raw).strip() if raw is not None else ""
+    link_id = link_id or None
+    mode = "id" if link_id else "single"
+    old_id = contract.get("link_id") or None
+    old_mode = contract.get("link_confirm_mode")
+    changed = old_mode is not None and (old_id != link_id or old_mode != mode)
+    quality = uid_quality_for_slug(ctx, slug, contract)
+    now = now_iso()
+    if changed:
+        if not bench_off(contract.get("bench")):
+            return reject(ctx,
+                          "换链路前台架必须已登记为功率级/执行器断电（--set-bench --power off --actuators off）；已拒绝",
+                          op="confirm-link", slug=slug, link_change=True)
+        contract["uid_checked_session"] = None
+        contract["identity_hold"] = False
+        contract["identity_hold_reason"] = None
+        contract["identity_hold_at"] = None
+        if quality == "none":
+            contract["target_uid"] = None
+            contract["identity_level"] = "unbound"
+            contract["identity_reason"] = None
+        else:
+            contract["identity_level"] = "unbound"
+            contract["identity_reason"] = None
+            contract["target_uid"] = None
+        contract["identity_updated_at"] = now
+        log_event(ctx.root, "contract_link_change", slug=slug,
+                  old_link_id=old_id, old_link_confirm_mode=old_mode,
+                  link_id=link_id, link_confirm_mode=mode)
+    contract["link_id"] = link_id
+    contract["link_confirm_mode"] = mode
+    contract["link_confirmed"] = True
+    contract["link_confirm_at"] = now
+    contract["link_confirm_note"] = getattr(ctx.args, "note", None)
     contract.setdefault("history", []).append({
-        "at": now_iso(), "op": "confirm-probe", "probe_sn": contract["probe_sn"],
-        "source": contract["probe_sn_source"],
+        "at": now, "op": "confirm-link", "link_id": link_id,
+        "link_confirm_mode": mode, "changed": changed,
     })
+    mig_changed, mig_msg = migrate_none_identity(ctx, slug, contract)
     save_active_contract(ctx, slug, contract)
-    log_event(ctx.root, "contract_confirm_probe", slug=slug, probe_sn=contract["probe_sn"],
-              source=contract["probe_sn_source"])
-    if sn:
-        emit(f"[run_tool] 探针 SN 已确认：{sn}")
+    log_event(ctx.root, "contract_confirm_link", slug=slug, link_id=link_id,
+              link_confirm_mode=mode, changed=changed,
+              identity_level=contract.get("identity_level"))
+    if link_id:
+        emit(f"[run_tool] 链路标识已确认（id）：{link_id}")
     else:
-        emit("[run_tool] 已记录“用户确认只接了一个探针”（无稳定 SN）")
+        emit("[run_tool] 已记录“用户确认只接了一个连接”（single，无 link_id）")
+    if changed:
+        if quality == "none":
+            emit(f"[run_tool] 链路变更：已清空 uid_checked_session，identity_level="
+                 f"{contract.get('identity_level')}")
+        else:
+            emit(f"[run_tool] 链路变更：已清空 uid_checked_session 并重置身份为 "
+                 f"{contract.get('identity_level')}，需重新 --bind-identity")
+    if mig_msg:
+        emit(f"[run_tool] {mig_msg}")
     return RC_OK
 
 
@@ -2686,12 +2912,19 @@ def cmd_set_bench(ctx: Ctx) -> int:
                              getattr(ctx.args, "note", None))
     except ValueError as exc:
         return reject(ctx, str(exc), op="set-bench", slug=slug, rc=RC_USAGE)
-    contract.setdefault("history", []).append({"at": now_iso(), "op": "set-bench", "bench": bench})
+    mig_changed, mig_msg = migrate_none_identity(ctx, slug, contract)
+    contract.setdefault("history", []).append({
+        "at": now_iso(), "op": "set-bench", "bench": bench,
+        "identity_level": contract.get("identity_level"),
+    })
     save_active_contract(ctx, slug, contract)
     log_event(ctx.root, "contract_set_bench", slug=slug, power=bench["power"],
-              actuators=bench["actuators"], note=bench.get("note"))
+              actuators=bench["actuators"], note=bench.get("note"),
+              identity_level=contract.get("identity_level"))
     emit(f"[run_tool] 台架状态已更新：power={bench['power']} actuators={bench['actuators']}"
          "（已清除 uid_checked_session）")
+    if mig_msg:
+        emit(f"[run_tool] {mig_msg}")
     return RC_OK
 
 
@@ -2703,6 +2936,11 @@ def cmd_bind_identity(ctx: Ctx, rebind: bool = False) -> int:
     contract, err = require_active_contract(ctx, slug)
     if err:
         return reject(ctx, err, op=op, slug=slug)
+    quality = uid_quality_for_slug(ctx, slug, contract)
+    if quality == "none":
+        return reject(ctx, f"uid_quality=none 的 target 不走 --{op}（不读 UID、不绑定身份；"
+                           "身份依据为链路标识 + 台架状态）；若想改用 UID 必须回设计改 safety.target.uid_quality 并重新批准",
+                      op=op, slug=slug)
     verify_dir, verify = find_verify_dir(ctx.root, str(contract.get("target")))
     if verify is None:
         return reject(ctx, f"找不到 verify-{contract.get('target')}/verify.json", op=op, slug=slug, rc=RC_ABSENT)
@@ -2947,7 +3185,10 @@ def cmd_status(ctx: Ctx) -> int:
             out["contract"] = {
                 "target": contract.get("target"), "target_kind": contract.get("target_kind"),
                 "identity_level": contract.get("identity_level"),
-                "probe_sn": contract.get("probe_sn"), "probe_confirmed": contract.get("probe_confirmed"),
+                "identity_reason": contract.get("identity_reason"),
+                "link_id": contract.get("link_id"),
+                "link_confirm_mode": contract.get("link_confirm_mode"),
+                "link_confirmed": contract_link_confirmed(contract),
                 "identity_hold": contract.get("identity_hold"),
                 "uid_checked_session": contract.get("uid_checked_session"),
                 "bench": contract.get("bench"), "revoked": contract.get("revoked"),
@@ -2974,10 +3215,10 @@ def require_slug(ctx: Ctx, optional: bool = False):
 # ---------------------------------------------------------------------------
 
 FLAG_OPS = (
-    "create", "confirm_probe", "bind_identity", "rebind", "set_bench",
+    "create", "confirm_link", "bind_identity", "rebind", "set_bench",
     "log_low_hazard", "authorize_irreversible", "revoke", "archive", "status", "clear_halt",
 )
-PLUGIN_ALLOWED_OPS = {"create", "confirm_probe", "set_bench", "revoke", "archive"}
+PLUGIN_ALLOWED_OPS = {"create", "confirm_link", "set_bench", "revoke", "archive"}
 
 
 def build_parser():
@@ -2993,7 +3234,7 @@ def build_parser():
     p.add_argument("--target")
     p.add_argument("--target-kind", choices=["hardware", "software"])
     p.add_argument("--approval-words")
-    p.add_argument("--probe-sn")
+    p.add_argument("--link-id", "--probe-sn", dest="link_id")
     p.add_argument("--power", choices=["off", "on"])
     p.add_argument("--actuators", choices=["off", "on"])
     p.add_argument("--note")
@@ -3006,7 +3247,10 @@ def build_parser():
     p.add_argument("--json", action="store_true")
     p.add_argument("--version", action="store_true")
     for op in FLAG_OPS:
-        p.add_argument("--" + op.replace("_", "-"), action="store_true", dest=op)
+        if op == "confirm_link":
+            p.add_argument("--confirm-link", "--confirm-probe", action="store_true", dest="confirm_link")
+        else:
+            p.add_argument("--" + op.replace("_", "-"), action="store_true", dest=op)
     return p
 
 
@@ -3020,7 +3264,7 @@ def _force_utf8_stdio():
 
 _VALUE_OPTS = {
     "--project-root", "--slug", "--session-id", "--target", "--target-kind",
-    "--approval-words", "--probe-sn", "--power", "--actuators", "--note",
+    "--approval-words", "--link-id", "--probe-sn", "--power", "--actuators", "--note",
     "--action-id", "--params", "--user-words", "--reason", "--wait", "--timeout",
 }
 
@@ -3079,8 +3323,9 @@ def main(argv=None) -> int:
     op = ops[0]
     if ctx.is_plugin_copy and op not in PLUGIN_ALLOWED_OPS:
         return reject(ctx, f"插件目录的 run_tool.py 只处理不碰板的合同子命令"
-                           "（--create/--confirm-probe/--set-bench/--revoke/--archive）", op=op)
-    if op in ("create", "confirm_probe", "set_bench", "bind_identity", "rebind",
+                           "（--create/--confirm-link（兼容 --confirm-probe）/--set-bench/--revoke/--archive）",
+                      op=op)
+    if op in ("create", "confirm_link", "set_bench", "bind_identity", "rebind",
               "authorize_irreversible", "log_low_hazard", "revoke", "archive"):
         if not getattr(args, "slug", None):
             emit(f"--{op.replace('_', '-')} 需要 --slug", err=True)
@@ -3088,8 +3333,8 @@ def main(argv=None) -> int:
     try:
         if op == "create":
             return cmd_create(ctx)
-        if op == "confirm_probe":
-            return cmd_confirm_probe(ctx)
+        if op == "confirm_link":
+            return cmd_confirm_link(ctx)
         if op == "set_bench":
             if not args.power:
                 emit("--set-bench 需要 --power off|on", err=True)

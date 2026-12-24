@@ -17,14 +17,16 @@
       stdout JSON：{plan_id, backup_dir, rules_path, rules_changed, rules_diff,
                     settings:{path, added, diff}, file_edits:[{path, diff}],
                     conflict_candidates, warnings}
-  commit --plan-id <id> [--config-dir DIR]
+  apply --plan-id <id> [--config-dir DIR]
       校验 pending 存在、目标文件 sha256 与预览一致、每个 edit 的 find 恰好出现一次；
       任一不满足则不改任何文件并退出码 3（pending 同时失效，需重新 preview）。
       通过后原子写入：整体覆盖 embstack.md；按 find→replace 精确改授权过的冲突文件；
       settings.json 只做 JSON 合并（permissions.allow 追加去重，保留其他键）；
       写 manifest.json 并删除 pending.json。stdout 结果 JSON。
+  commit --plan-id <id> [--config-dir DIR]
+      兼容别名，行为与 apply 完全一致（新文档统一用 apply）。
   remove [--config-dir DIR]
-      删除 embstack.md；stdout JSON 列出 backups 与可回退文件清单。
+      删除 embstack.md；stdout JSON 列出 apply 留下的 backups 与可回退文件清单。
 
 退出码：0 成功；2 用法/环境错误；3 校验失败需重新 preview。
 """
@@ -494,7 +496,7 @@ def _fail_commit(backup_dir: Path | None, plan_id: str, message: str) -> int:
                 pass
     print(json.dumps({"plan_id": plan_id, "committed": False, "error": message,
                       "re_preview_required": True}, ensure_ascii=False))
-    print(f"setup_rules commit: {message}", file=sys.stderr)
+    print(f"setup_rules apply: {message}", file=sys.stderr)
     return 3
 
 
@@ -698,11 +700,16 @@ def build_parser():
     pp.add_argument("--config-dir", default=argparse.SUPPRESS)
     pp.add_argument("--project-root", default=argparse.SUPPRESS)
 
-    pc = sub.add_parser("commit")
-    pc.add_argument("--plan-id", required=True)
-    pc.add_argument("--config-dir", default=argparse.SUPPRESS)
+    p_ap = sub.add_parser("apply", help="按 pending 执行已预览的写入（失败需重新 preview）")
+    p_ap.add_argument("--plan-id", required=True)
+    p_ap.add_argument("--config-dir", default=argparse.SUPPRESS)
 
-    p_rm = sub.add_parser("remove")
+    p_co = sub.add_parser("commit", help="apply 的兼容别名，行为一致")
+    p_co.add_argument("--plan-id", required=True)
+    p_co.add_argument("--config-dir", default=argparse.SUPPRESS)
+
+    p_rm = sub.add_parser("remove", help="删除 embstack.md 并列出 apply 留下的备份与可回退文件",
+                          description="删除 embstack.md；列出 apply 留下的备份与可回退文件")
     p_rm.add_argument("--config-dir", default=argparse.SUPPRESS)
     return p
 
@@ -719,7 +726,7 @@ def main(argv=None) -> int:
     _force_utf8_stdio()
     argv = list(sys.argv[1:] if argv is None else argv)
     # 兼容 `setup_rules.py --remove`（技能文档早期写法）
-    if "--remove" in argv and not any(a in argv for a in ("status", "preview", "commit", "remove")):
+    if "--remove" in argv and not any(a in argv for a in ("status", "preview", "apply", "commit", "remove")):
         argv = [a for a in argv if a != "--remove"] + ["remove"]
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -731,7 +738,7 @@ def main(argv=None) -> int:
             return cmd_status(args)
         if args.cmd == "preview":
             return cmd_preview(args)
-        if args.cmd == "commit":
+        if args.cmd in ("apply", "commit"):
             return cmd_commit(args)
         if args.cmd == "remove":
             return cmd_remove(args)

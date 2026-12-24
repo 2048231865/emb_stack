@@ -5,16 +5,20 @@
   1. 结构校验：state.json 字段、plan.md 关键章节、safety 围栏 JSON；
   2. 批准前“未决问题”必须为空（--draft 可跳过此项）；
   3. 安全包络必填项（hardware target）：数值限值 limits、高危白名单
-     high_risk_whitelist、safe_stop、target.uid_quality；这些字段与预授权不可逆
-     动作的参数值不允许留 T；
+     high_risk_whitelist、safe_stop、target.uid_quality（unique|weak|none）；
+     这些字段、预授权不可逆动作的参数值与可选的 target.link_kind
+     不允许留 T；
   4. `[硬门禁]` 验收标准必须有出处（file:line 或手册页码）；`[观测]` 仅观测；
-  5. 与 verify.json 的引用警告（白名单/actions 差集、安全包络漂移、depends_on 等）。
+  5. 与 verify.json 的引用检查（白名单/actions 差集、安全包络漂移、depends_on、
+     uid_quality=none 不得登记 read_uid、unique/weak 必须有非空 read_uid_evidence、
+     action link_mode 取值与 probe_enum 一致性、safe_stop 必须显式写 link_mode 等）。
 
 约定（与 run_tool.py 一致）：
   - safety.limits 为对象：{"<action_id>": {"<param>": {"min":..,"max":..,"enum":[..]}}}
   - safety.high_risk_whitelist 为 action_id 列表
-  - safety.safe_stop 为 action_id 字符串
-  - safety.target = {"block_device": ..., "uid_quality": "unique|weak"}
+  - safety.safe_stop 为 action_id 字符串或字符串列表
+  - safety.target = {"block_device": ..., "uid_quality": "unique|weak|none",
+                     "link_kind"?: "debug_probe|adapter|endpoint|none"}
   - safety.authorization_scope.irreversible = [{"action_id","params","reason"}]
   - safety.forbidden = [action_id 或 {"action_id","param"?,"value"?,"reason"?}]
   - safety.T = {"T1": {"value": ..., "status": "T|confirmed", "source": ..., "blocks": [...]}}
@@ -35,6 +39,9 @@ from pathlib import Path
 ALL_STATUSES = ("drafting", "awaiting-user", "approved", "executing",
                 "acceptance-pending", "accepted", "abandoned")
 IRREVERSIBLE_KINDS = ("otp", "fuse", "read_protection", "bootloader_no_recovery")
+UID_QUALITIES = ("unique", "weak", "none")
+LINK_KINDS = ("debug_probe", "adapter", "endpoint", "none")
+LINK_MODES = ("probe", "direct")
 SAFETY_FENCE_RE = re.compile(
     r"^[ \t]*```embstack-safety[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*$",
     re.MULTILINE | re.DOTALL,
@@ -95,6 +102,16 @@ def iter_t_markers(value, path=""):
 
 def has_t_marker(value) -> bool:
     return any(True for _ in iter_t_markers(value))
+
+
+def is_nonempty_evidence(value) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        return bool(value) and all(isinstance(x, str) and x.strip() for x in value)
+    if isinstance(value, dict):
+        return bool(value)
+    return False
 
 
 def extract_safety(plan_text: str):
@@ -268,11 +285,18 @@ def check_plan(plan_path: Path, draft: bool = False, project_root: Path | None =
             err("safety-target", "safety 缺少 target 对象（含 uid_quality / block_device）")
         else:
             q = tgt.get("uid_quality")
-            if q not in ("unique", "weak"):
+            if q not in UID_QUALITIES:
                 if has_t_marker(q) or q is None or q == "":
                     err("safety-t", f"safety.target.uid_quality 必填且不允许留 T（当前 {q!r}）")
                 else:
-                    err("safety-uid-quality", f"safety.target.uid_quality 必须是 unique|weak，当前 {q!r}")
+                    err("safety-uid-quality", f"safety.target.uid_quality 必须是 unique|weak|none，当前 {q!r}")
+            if "link_kind" in tgt:
+                lk = tgt.get("link_kind")
+                if has_t_marker(lk):
+                    err("safety-t", "safety.target.link_kind 不允许留 T")
+                elif lk not in LINK_KINDS:
+                    err("safety-link-kind",
+                        f"safety.target.link_kind 必须是 debug_probe|adapter|endpoint|none，当前 {lk!r}")
             if "block_device" not in tgt:
                 warn("safety-block-device", "safety.target 缺少 block_device（无块设备目标可写 null）")
         ss = safety.get("safe_stop")
@@ -398,9 +422,35 @@ def check_plan(plan_path: Path, draft: bool = False, project_root: Path | None =
         for aid in sorted(preauth_irrev):
             if aid not in actions:
                 warn("ref-irreversible", f"预授权不可逆动作 {aid} 未在 verify.json.actions 登记")
+        if target_kind == "hardware" and isinstance(safety, dict):
+            tgt_s = safety.get("target") if isinstance(safety.get("target"), dict) else {}
+            uq = tgt_s.get("uid_quality")
+            if uq in ("unique", "weak") and not is_nonempty_evidence(verify.get("read_uid_evidence")):
+                err("verify-read-uid-evidence",
+                    "verify.json.read_uid_evidence 必须非空（uid_quality 为 unique/weak 时列出读取渠道的连接证据字段名）")
+            if uq == "none" and "read_uid" in actions:
+                err("verify-read-uid-none",
+                    "safety.target.uid_quality=none 时 verify.json.actions 不得登记 read_uid")
+        probe_enum = bool(verify.get("probe_enum"))
+        top_supports = verify.get("supports_probe_sn")
+        ss_id_set = {s for s in ss_ids if isinstance(s, str) and s}
         for aid, action in actions.items():
             if not isinstance(action, dict):
                 continue
+            lm = action.get("link_mode")
+            if lm is not None and lm not in LINK_MODES:
+                err("verify-link-mode",
+                    f"verify.json 动作 {aid} 的 link_mode 只能是 probe 或 direct，当前 {lm!r}")
+            if aid in ss_id_set and lm is None:
+                err("verify-safe-stop-link-mode",
+                    f"safe_stop 动作 {aid} 必须显式写 link_mode（probe 或 direct）")
+            eff = lm if lm in LINK_MODES else ("probe" if probe_enum else "direct")
+            if eff == "probe" and not probe_enum:
+                supports = action.get("supports_probe_sn", top_supports)
+                if supports is not True:
+                    err("verify-probe-enum",
+                        f"verify.json 动作 {aid} 为 link_mode=probe 但顶层没有 probe_enum"
+                        f" 且 supports_probe_sn 不为 true（无法枚举探针）")
             if action.get("irreversible") is True:
                 if action.get("irreversible_kind") not in IRREVERSIBLE_KINDS:
                     err("verify-irreversible-kind",

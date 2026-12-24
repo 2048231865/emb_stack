@@ -59,7 +59,7 @@ disable-model-invocation: true
 - 角色：实施子代理、调研子代理、评审子代理、方案与判断，逐项给出默认值与 effort，允许用户改；工具 schema 不支持 effort 时不写 effort。
 - 提醒中转站用户：模型名以本机实际可用名称为准。
 
-**协作规范**：展示 `collaboration-spec.md` 里的通用规范（回复语言跟随用户、中文说人话、术语对照、编号问题格式、不用裸序号、`downgraded:`/weak/`probe-only` 定义等），再把现有 `~/.claude/CLAUDE.md` 里与协作方式相关的偏好摘出来预填成个性化章节（不抄敏感信息，重复的合并）。让用户确认或增删，只写用户确认的内容。
+**协作规范**：展示 `collaboration-spec.md` 里的通用规范（回复语言跟随用户、中文说人话、术语对照、链路标识定义、编号问题格式、不用裸序号、草稿先给用户看、`downgraded:`/weak/`link-only` 定义等），再把现有 `~/.claude/CLAUDE.md` 里与协作方式相关的偏好摘出来预填成个性化章节（不抄敏感信息，重复的合并）。让用户确认或增删，只写用户确认的内容。
 
 **方案阶段可自动写入的文件清单**：默认按 `collaboration-spec.md` 第 4 节模板展示，让用户增删。用户追加路径时明确告知：规则文件是全局的，追加路径对所有项目生效；追加路径里原有、并非本方案创建的文件，改前先问用户。没有追加就写“（暂无）”。
 
@@ -83,14 +83,21 @@ disable-model-invocation: true
 python <插件根>/scripts/setup_rules.py preview --spec <临时 spec 文件>
 ```
 
-脚本不修改任何目标文件，只做三件事：算 diff、把将被修改的文件复制到 `~/.claude/embstack-backup/<plan_id>/`（`plan_id` 形如 `<时间戳>-<随机后缀>`）、写一份带 `plan_id` 的待执行记录（同目录 `pending.json`），返回 JSON（规则文件差异、每处冲突改动的差异、settings 将新增的条目、`plan_id`、备份目录）。把返回的差异和备份位置完整展示给用户。
+脚本不修改任何目标文件，只做三件事：算 diff、把将被修改的文件复制到 `~/.claude/embstack-backup/<plan_id>/`（`plan_id` 形如 `<时间戳>-<随机后缀>`）、写一份带 `plan_id` 的待执行记录（同目录 `pending.json`），返回 JSON（规则文件差异、每处冲突改动的差异、settings 将新增的条目、`plan_id`、备份目录）。`preview` 返回的完整 diff 必须完整展示（贴出或写入草稿文件并给路径），不得只给摘要。
 
-## 6. 拿授权并提交
+## 6. 写草稿给用户看，拿授权后写入
 
-向用户明确请求授权写入（编号问题：同意按上述差异写入 / 我要先改一些内容 / 取消）。只有用户明确同意后才运行：
+`preview` 返回后，先把草稿完整写到当前项目根下的 `.agents/local/drafts/setup/`（不在 git 仓库时直接写当前目录；在 git 仓库里先确认 `.agents/.gitignore` 有 `/local/`，没有就创建或补齐）：
+
+- `rules-content.md`：将被写入 `embstack.md` 的规则全文；
+- `preview-diff.md`：`preview` 返回的完整 diff 与逐项冲突差异（原文，不只摘要）。
+
+写完后在对话里给出这两个文件的绝对路径、改动摘要和需要用户重点看的部分（如协作规范新增条、可写清单变化、冲突改动），再按编号问题请求授权写入（同意按上述差异写入 / 我要先改一些内容 / 取消）。`.agents/local/drafts/` 是跨技能、跨阶段的固定辅助目录，setup 可直接写，不受方案阶段可写清单限制，草稿确认后保留。用户确认前不得在 AskUserQuestion 里引用用户没看到的内容。
+
+只有用户明确同意后才运行（`apply` 是规范子命令名，`commit` 是兼容别名，行为一致；文档与提示一律用 `apply`，以免被误认为 git commit）：
 
 ```
-python <插件根>/scripts/setup_rules.py commit --plan-id <plan_id>
+python <插件根>/scripts/setup_rules.py apply --plan-id <plan_id>
 ```
 
 脚本会先校验目标文件在预览后没有被改动，再原子覆盖写 `embstack.md`，按预览里的差异改授权过的冲突文件，并把 `settings_allow` 合并进 `settings.json`（保留原有条目）；待执行记录用一次即失效，任何校验不通过都会拒绝并提示重新 `preview`。用户没授权或校验失败时，不修改任何文件。退出码：0 成功；2 用法/环境错误；3 校验失败需重新 `preview`（此时不修改任何文件，`pending.json` 一并失效）。

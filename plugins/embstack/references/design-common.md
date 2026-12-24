@@ -60,8 +60,10 @@
 
 - 辅助模式大任务逐议题推进：调研 → 该议题草案（写进 `drafts/<topic>.md`）→ 独立评审 → 用户拍板 → 下一议题。小任务直接出草案。
 - 许愿模式由 AI 定技术栈和架构，必要时内部按议题拆分。有界面先出静态 HTML 预览放在 `preview/`，先自己检查；查看方式写明给文件路径或浏览器打开，没有浏览器工具时如实说明。
-- 草案要覆盖 plan.md 的全部栏目（见"文件布局"），安全包络用 ` ```embstack-safety ` 围栏放规范化 JSON，数值限值、高危动作白名单（按 action_id）、禁做项、授权范围、`safe_stop` 动作、`target.block_device`、`target.uid_quality` 写在这里。无出处的数值用 T 结构 `{"value": null, "status": "T", "source": "...", "blocks": ["action_id", ...]}`，action 也可用 `depends_on: ["T_id", ...]` 声明依赖。
+- 草案要覆盖 plan.md 的全部栏目（见"文件布局"），安全包络用 ` ```embstack-safety ` 围栏放规范化 JSON，数值限值、高危动作白名单（按 action_id）、禁做项、授权范围、`safe_stop` 动作、`target.block_device`、`target.uid_quality`（`unique | weak | none`）、`target.link_kind`（可选：`debug_probe | adapter | endpoint | none`，描述链路类型，实际标识值不写进 safety）写在这里。无出处的数值用 T 结构 `{"value": null, "status": "T", "source": "...", "blocks": ["action_id", ...]}`，action 也可用 `depends_on: ["T_id", ...]` 声明依赖。
+- `target.uid_quality`（hardware 目标必填）：`unique` = UID 唯一标识这块板；`weak` = 读得到但不能唯一标识，按降级处理；`none` = 该目标不提供 UID（或经可用链路读不到），跳过 UID 读取与绑定，身份依据为链路标识 + 台架状态。`unique/weak` 时 `read_uid` 的读取渠道不限调试口（SWD、bootloader 查询、应用层协议、OTA 读等已登记只读动作均可），由 verify 技能按板子实际能力写。
 - 安全限值、高危白名单、`safe_stop`、`target.uid_quality`（hardware 目标必填）、预授权不可逆动作的参数值不允许留 T，必须在批准前由用户确认。只允许"后续实测阈值"类 T 保留，并列出依赖它们的禁用动作。
+- **需要用户确认的草稿先给用户看**：要用户拍板或确认的草稿（安全包络要点、动作清单等）先完整写到项目根下 `.agents/local/drafts/<主题>.md`，在对话里给出绝对路径、改动摘要和需要重点看的部分，再问确认；内容只有几行时可以直接贴进对话并同时写入草稿文件。内部工作草稿仍放 `.agents/plans/<slug>/drafts/`；不放"未展示的草稿"让用户确认。草稿确认后保留在 `.agents/local/drafts/`，不立即删除。
 
 ## 独立评审
 
@@ -90,6 +92,7 @@
   - 评审改了什么（精简版未提及则补上）
   - 完整方案文件路径
   - 待拍板问题
+  - 需要用户确认的草稿已按上面写到 `.agents/local/drafts/` 并给出绝对路径（没有则说明）
 - 末尾按四段式闸门卡请求授权：目标与门禁、需用户准备的硬件条件、一次性预授权范围与数值限值（hardware 目标并写明"读不到 UID 时会自动降级继续"；方案阶段已确定要做的 OTP、熔丝、读保护等不可逆动作列进这里，写清烧哪一项、值是什么、为什么）、未覆盖项与分支。用户明确拒绝在方案期预授权的不可逆动作，只在安全包络里登记，不列入预授权范围，汇报里说明执行到它时会单独问。
 
 ## 批准
@@ -129,9 +132,11 @@
 
 - 不用问就能新建和修改：
   - `.agents/plans/<slug>/` 下的 `plan.md`、`state.json`、`drafts/`、`research/`、`review.md`、`preview/`、`changes.md`；
-  - 辅助文件：`.agents/.gitignore`，以及 `.agents/local/` 下的 `sessions/<session_id>.json`、`<slug>.json`、`build/`（设计期临时构建，写明用途）；同目录的合同摘要和探针锁只归 `run_tool.py` 写；
+  - 辅助文件：`.agents/.gitignore`，以及 `.agents/local/` 下的 `sessions/<session_id>.json`、`<slug>.json`、`build/`（设计期临时构建，写明用途）；
+  - `.agents/local/drafts/`：给用户确认的草稿。这是跨技能、跨阶段的固定辅助目录（setup、create/maintain-verification-skill、embedded-mode、design-* 都可写），不受方案阶段生效范围限制，不可删除；
+  - 同目录的合同摘要和动作锁只归 `run_tool.py` 写；
   - 用户在 setup 里追加的路径（默认为空，规则文件全局生效；追加路径里原本就有、不是本方案创建的文件，先问用户再改）。
-- 方案阶段一律不写（优先于上面的清单，用户追加路径除外）：源码、构建和工程配置、`verify-<target>`、授权合同、已有的项目文档（README、AGENTS.md、CLAUDE.md、协议文档、资源分配表等）、全局配置。需要改这些时写进 plan.md 当任务，批准后再做。方案阶段不提交、不建分支。
+- 方案阶段一律不写（优先于上面的清单，用户追加路径与 `.agents/local/drafts/` 固定辅助目录除外）：源码、构建和工程配置、`verify-<target>`、授权合同、已有的项目文档（README、AGENTS.md、CLAUDE.md、协议文档、资源分配表等）、全局配置。需要改这些时写进 plan.md 当任务，批准后再做。方案阶段不提交、不建分支。
 - 已有的全局规则或设置文件与这份清单冲突时，不改它们，提示用户。
 
 ## 表达与交互

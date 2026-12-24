@@ -36,7 +36,7 @@ disable-model-invocation: true
 ```
 ts	phase	decision	why	evidence	result
 2026-05-24T09:02:00Z	协议帧解析	先写 3 帧黄金字节向量再写解析	先有对照，改错能立刻看出来	tests/golden_frames.h:12	done: 3 帧解析结果和手册一致
-2026-05-24T09:40:00Z	电流环上板	读不到 UID，按规则降级为 probe-only 继续	芯片没有可读 UID，探针和台架状态已确认	.agents/evidence/demo/bind-identity.log	done: 已告知用户
+2026-05-24T09:40:00Z	电流环上板	读不到 UID，按规则降级为 link-only 继续	芯片没有可读 UID，链路标识和台架状态已确认	.agents/evidence/demo/bind-identity.log	done: 已告知用户
 2026-05-24T11:15:00Z	电流环上板	撤掉第一次的滤波改动	前后两次采样没有差别	.agents/evidence/demo/iq-step.csv	已回退
 2026-05-24T12:30:00Z	过流保护实测	先跳过，攒到下次上台架	功率级没有上电，需要人操作	acceptance.md「待人工硬件项」	blocked-physical: 等人给功率级上电
 ```
@@ -70,7 +70,7 @@ python <插件根>/scripts/log.py tsv --logfile <decisions.tsv 路径> --phase <
 - 每一行都对应真实发生过的决定或动作。
 - 每个证据指针打得开，内容能支持这一行的说法。
 - 影响了结果却没记的分叉、回退、放弃的做法，补一行。
-- 每个降级执行（`probe-only`）、单次授权的不可逆动作、低危动作新增，都能在日志里找到。
+- 每个降级执行（`link-only`，含 `uid_quality=none`）、单次授权的不可逆动作、低危动作新增，都能在日志里找到。
 - 行里的说法不对时，追加更正行。自查只改日志，不改结论去迁就日志。
 
 **换一双眼睛看。** 派一个全新的只读子代理 `embstack:design-reviewer`，把日志路径、会话记录路径和 `plan.md` 路径给它，请它只挑问题，不重做工作：

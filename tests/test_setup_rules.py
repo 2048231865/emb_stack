@@ -292,6 +292,62 @@ class TestPreviewCommit(SetupRulesBase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(Path(json.loads(out)["rules_path"]), self.rules_path)
 
+    def test_apply_subcommand_writes_rules(self):
+        rc, data, err = self.preview(self.spec())
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.run_cli("apply", "--plan-id", data["plan_id"], "--config-dir", str(self.config))
+        self.assertEqual(rc, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["committed"])
+        self.assertEqual(self.rules_path.read_text(encoding="utf-8"), RULES_TEXT)
+        self.assertFalse((Path(data["backup_dir"]) / "pending.json").exists())
+        # 二次 apply 被拒绝（pending 已消费）
+        rc2, out2, _ = self.run_cli("apply", "--plan-id", data["plan_id"], "--config-dir", str(self.config))
+        self.assertEqual(rc2, 3)
+        self.assertFalse(json.loads(out2)["committed"])
+
+    def test_apply_and_commit_alias_equivalent(self):
+        rc1, d1, err1 = self.preview(self.spec(rules_content=RULES_TEXT + "\napply 版\n"), name="spec-apply.json")
+        self.assertEqual(rc1, 0, err1)
+        rc_apply, out_apply, err_apply = self.run_cli(
+            "apply", "--plan-id", d1["plan_id"], "--config-dir", str(self.config))
+        self.assertEqual(rc_apply, 0, err_apply)
+        apply_result = json.loads(out_apply)
+        apply_rules = self.rules_path.read_text(encoding="utf-8")
+
+        rc2, d2, err2 = self.preview(self.spec(rules_content=RULES_TEXT + "\ncommit 版\n"), name="spec-commit.json")
+        self.assertEqual(rc2, 0, err2)
+        rc_commit, out_commit, err_commit = self.run_cli(
+            "commit", "--plan-id", d2["plan_id"], "--config-dir", str(self.config))
+        self.assertEqual(rc_commit, 0, err_commit)
+        commit_result = json.loads(out_commit)
+        commit_rules = self.rules_path.read_text(encoding="utf-8")
+
+        # 两个子命令返回结构一致，只是 plan_id/backup_dir 不同
+        self.assertEqual(set(apply_result), set(commit_result))
+        self.assertTrue(apply_result["committed"] and commit_result["committed"])
+        self.assertEqual(sorted(apply_result["settings_added"]), sorted(commit_result["settings_added"]))
+        self.assertEqual([w["kind"] for w in apply_result["writes"]],
+                         [w["kind"] for w in commit_result["writes"]])
+        self.assertEqual(apply_rules, RULES_TEXT + "\napply 版\n")
+        self.assertEqual(commit_rules, RULES_TEXT + "\ncommit 版\n")
+        # 失败路径两个子命令也一致（exit 3，JSON committed=false）
+        rc_a, out_a, err_a = self.run_cli("apply", "--plan-id", "missing", "--config-dir", str(self.config))
+        rc_c, out_c, err_c = self.run_cli("commit", "--plan-id", "missing", "--config-dir", str(self.config))
+        self.assertEqual((rc_a, rc_c), (3, 3))
+        self.assertFalse(json.loads(out_a)["committed"])
+        self.assertFalse(json.loads(out_c)["committed"])
+        self.assertIn("setup_rules apply:", err_a)
+        self.assertIn("setup_rules apply:", err_c)
+
+    def test_remove_help_mentions_apply(self):
+        rc, out, err = self.run_cli("--help")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("apply", out)
+        rc2, out2, err2 = self.run_cli("remove", "--help")
+        self.assertEqual(rc2, 0, err2)
+        self.assertIn("apply", out2)
+
 
 class TestRemove(SetupRulesBase):
     def test_remove_deletes_rules_and_lists_backups(self):

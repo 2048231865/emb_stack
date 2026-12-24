@@ -36,7 +36,17 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_RUN_TOOL = (PLUGIN_ROOT / "scripts" / "run_tool.py").resolve()
 
 # Subcommands of the plugin-side run_tool.py that do not touch a board.
-PLUGIN_CONTRACT_FLAGS = {"--create", "--confirm-probe", "--set-bench", "--revoke", "--archive"}
+# --confirm-link is the canonical name; --confirm-probe (with --probe-sn) is
+# kept as a compatibility alias.
+PLUGIN_CONTRACT_FLAGS = {
+    "--create", "--confirm-link", "--confirm-probe", "--set-bench", "--revoke", "--archive",
+}
+# Value-taking flags of run_tool.py (used to tell values apart from positionals).
+RUN_TOOL_VALUE_FLAGS = {
+    "--project-root", "--slug", "--session-id", "--target", "--target-kind",
+    "--approval-words", "--probe-sn", "--link-id", "--power", "--actuators",
+    "--note", "--action-id", "--params", "--user-words", "--reason", "--wait", "--timeout",
+}
 PLUGIN_HELP_FLAGS = {"--help", "-h", "--version"}
 # Flags that drive board-level / non-contract behavior; never allowed with the plugin copy.
 PLUGIN_BOARD_FLAGS = {
@@ -640,15 +650,37 @@ def handle_run_tool(raw_path: str, args: list[str], ctx: Ctx):
 
     # Plugin copy: contract subcommands only.
     if _same_path(path, PLUGIN_RUN_TOOL):
-        flags = [a for a in args if a.startswith("-")]
-        bad = [f for f in flags if f in PLUGIN_BOARD_FLAGS]
+        raw_flags = [a.split("=", 1)[0] for a in args if a.startswith("-")]
+        bad = [f for f in raw_flags if f in PLUGIN_BOARD_FLAGS]
         if bad:
             return deny(
-                "插件目录的 run_tool.py 只允许合同子命令（--create/--confirm-probe/--set-bench/--revoke/--archive），"
+                "插件目录的 run_tool.py 只允许不碰板的合同子命令"
+                "（--create/--confirm-link（兼容 --confirm-probe）/--set-bench/--revoke/--archive），"
                 f"拒绝板级/合同外参数：{' '.join(bad)}。板级动作必须使用项目 verify-<target> 里哈希匹配的 run_tool.py。"
             )
-        if not any(f in PLUGIN_CONTRACT_FLAGS for f in flags):
-            return deny("插件目录的 run_tool.py 需带合同子命令（--create/--confirm-probe/--set-bench/--revoke/--archive）之一。")
+        # Positionals (e.g. `run <action_id>`) always mean a board action.
+        pos = []
+        idx = 0
+        while idx < len(args):
+            a = args[idx]
+            if a.split("=", 1)[0] in RUN_TOOL_VALUE_FLAGS and "=" not in a:
+                idx += 2
+                continue
+            if a.startswith("-"):
+                idx += 1
+                continue
+            pos.append(a)
+            idx += 1
+        if pos:
+            return deny(
+                "插件目录的 run_tool.py 只允许不碰板的合同子命令，"
+                f"拒绝位置参数/板级动作：{' '.join(pos)}。板级动作必须使用项目 verify-<target> 里哈希匹配的 run_tool.py。"
+            )
+        if not any(f in PLUGIN_CONTRACT_FLAGS for f in raw_flags):
+            return deny(
+                "插件目录的 run_tool.py 需带合同子命令"
+                "（--create/--confirm-link（兼容 --confirm-probe）/--set-bench/--revoke/--archive）之一。"
+            )
         return ALLOW
 
     # Project copy: <root>/.agents/skills/verify-*/scripts/run_tool.py with hash match.
@@ -1228,9 +1260,28 @@ def _force_utf8():
             pass
 
 
+def _read_stdin_utf8() -> str:
+    """Read the hook payload as UTF-8 bytes, independent of the Windows locale.
+
+    On a Chinese Windows install sys.stdin defaults to GBK/cp936, which mis-decodes
+    raw UTF-8 Chinese text and can swallow the backslash of a JSON ``\\"`` escape,
+    corrupting the JSON structure (~multi-KB commands with Chinese quotes).
+    """
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is not None:
+        data = buf.read()
+    else:  # pragma: no cover - only when stdin has been replaced by a text stream
+        data = sys.stdin.read().encode("utf-8")
+    return data.decode("utf-8-sig")
+
+
 def main(argv=None) -> int:
     _force_utf8()
-    raw = sys.stdin.read()
+    try:
+        raw = _read_stdin_utf8()
+    except UnicodeDecodeError as exc:
+        sys.stderr.write(f"emb_stack guard: invalid hook JSON: stdin is not valid UTF-8: {exc}\n")
+        return 3
     try:
         payload = json.loads(raw)
     except Exception as exc:  # -> shell raw fallback

@@ -119,11 +119,13 @@ def make_verify_dir(root: Path, *, verify_overrides: dict | None = None,
         "target_kind": "hardware",
         "tool_sha256": sha(run_tool),
         "protocol_sha256": None,
+        "read_uid_evidence": ["idcode", "chip_model"],
         "safety": GOOD_SAFETY,
         "actions": {
             "read_uid": action("read_uid", "read_uid.py", "high", "probe", ["read", "attach"]),
             "flash_app": action("flash_app", "flash_app.py", "high", "target", ["flash", "write"]),
-            "safe_stop": action("safe_stop", "safe_stop.py", "high", "target", ["actuate"]),
+            "safe_stop": action("safe_stop", "safe_stop.py", "high", "target", ["actuate"],
+                                link_mode="direct"),
             "write_otp": action("write_otp", "write_otp.py", "high", "target", ["write"],
                                 irreversible=True, irreversible_kind="otp"),
             "read_status": action("read_status", "read_status.py", "none", "target", ["read"]),
@@ -336,6 +338,126 @@ class VerifySchemaTests(StaticCheckTestBase):
         r = sc.check_verify_dir(renamed)
         self.assertTrue(any("不一致" in e for e in r.errors), r.errors)
 
+    # ---- uid_quality=none / read_uid_evidence ----
+    def _set_safety_none(self, vd: Path, *, drop_read_uid: bool, drop_evidence: bool):
+        data = json.loads((vd / "verify.json").read_text(encoding="utf-8"))
+        data["safety"]["target"]["uid_quality"] = "none"
+        data["safety"]["high_risk_whitelist"] = [
+            x for x in data["safety"]["high_risk_whitelist"] if x != "read_uid"]
+        if drop_read_uid:
+            data["actions"].pop("read_uid", None)
+        if drop_evidence:
+            data.pop("read_uid_evidence", None)
+        (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def test_uid_quality_none_passes_without_read_uid_and_evidence(self):
+        vd = make_verify_dir(self.tmp)
+        self._set_safety_none(vd, drop_read_uid=True, drop_evidence=True)
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(r.ok, r.errors)
+
+    def test_uid_quality_none_with_read_uid_action_rejected(self):
+        vd = make_verify_dir(self.tmp)
+        self._set_safety_none(vd, drop_read_uid=False, drop_evidence=True)
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(any("uid_quality=none" in e and "read_uid" in e for e in r.errors), r.errors)
+
+    def test_unique_requires_nonempty_read_uid_evidence(self):
+        vd = make_verify_dir(self.tmp)
+        data = json.loads((vd / "verify.json").read_text(encoding="utf-8"))
+        data.pop("read_uid_evidence")
+        (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(any("read_uid_evidence" in e for e in r.errors), r.errors)
+        # 空列表同样报错
+        data["read_uid_evidence"] = []
+        (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        r2 = sc.check_verify_dir(vd)
+        self.assertTrue(any("read_uid_evidence" in e for e in r2.errors), r2.errors)
+
+    def test_application_layer_read_uid_evidence_allowed(self):
+        vd = make_verify_dir(self.tmp)
+        data = json.loads((vd / "verify.json").read_text(encoding="utf-8"))
+        data["read_uid_evidence"] = ["can_ack", "fw_version"]
+        (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(r.ok, r.errors)
+
+    def test_link_kind_valid_invalid_and_t(self):
+        vd = make_verify_dir(self.tmp)
+        for kind in ("debug_probe", "adapter", "endpoint", "none"):
+            data = json.loads((vd / "verify.json").read_text(encoding="utf-8"))
+            data["safety"]["target"]["link_kind"] = kind
+            (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            r = sc.check_verify_dir(vd)
+            self.assertTrue(r.ok, f"{kind}: {r.errors}")
+        data["safety"]["target"]["link_kind"] = "serial"
+        (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(any("link_kind" in e for e in r.errors), r.errors)
+        data["safety"]["target"]["link_kind"] = {"value": None, "status": "T", "source": "待查"}
+        (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(any("link_kind" in e and "T" in e for e in r.errors), r.errors)
+        # 其它未知 target 键仍然允许
+        data["safety"]["target"]["link_kind"] = "adapter"
+        data["safety"]["target"]["custom_note"] = "ok"
+        (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(r.ok, r.errors)
+
+    def _set_action(self, vd: Path, aid: str, **fields):
+        data = json.loads((vd / "verify.json").read_text(encoding="utf-8"))
+        data["actions"][aid].update(fields)
+        (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return data
+
+    def test_link_mode_invalid_value_rejected(self):
+        vd = make_verify_dir(self.tmp)
+        self._set_action(vd, "read_status", link_mode="serial")
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(any("link_mode" in e for e in r.errors), r.errors)
+
+    def test_link_mode_direct_without_probe_enum_ok(self):
+        vd = make_verify_dir(self.tmp)
+        self._set_action(vd, "read_status", link_mode="direct")
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(r.ok, r.errors)
+
+    def test_link_mode_probe_without_probe_enum_and_no_supports_rejected(self):
+        vd = make_verify_dir(self.tmp)
+        self._set_action(vd, "read_status", link_mode="probe")
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(any("probe_enum" in e for e in r.errors), r.errors)
+        # supports_probe_sn=true 时允许（直接传 link_id，不枚举）
+        self._set_action(vd, "read_status", supports_probe_sn=True)
+        r2 = sc.check_verify_dir(vd)
+        self.assertTrue(r2.ok, r2.errors)
+        # 顶层 supports_probe_sn=true 同样允许
+        data = json.loads((vd / "verify.json").read_text(encoding="utf-8"))
+        data["actions"]["read_status"].pop("supports_probe_sn")
+        data["supports_probe_sn"] = True
+        (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        r3 = sc.check_verify_dir(vd)
+        self.assertTrue(r3.ok, r3.errors)
+
+    def test_link_mode_probe_with_probe_enum_ok(self):
+        vd = make_verify_dir(self.tmp)
+        data = json.loads((vd / "verify.json").read_text(encoding="utf-8"))
+        data["probe_enum"] = {"cmd": "pyocd list --json"}
+        data["actions"]["read_uid"]["link_mode"] = "probe"
+        (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(r.ok, r.errors)
+
+    def test_safe_stop_requires_explicit_link_mode(self):
+        vd = make_verify_dir(self.tmp)
+        data = json.loads((vd / "verify.json").read_text(encoding="utf-8"))
+        data["actions"]["safe_stop"].pop("link_mode")
+        (vd / "verify.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        r = sc.check_verify_dir(vd)
+        self.assertTrue(any("safe_stop" in e and "link_mode" in e for e in r.errors), r.errors)
+
 
 class PlanAndStateTests(StaticCheckTestBase):
     def _project(self, *, state_overrides=None, safety=None, unresolved="- 无\n",
@@ -416,6 +538,20 @@ class PlanAndStateTests(StaticCheckTestBase):
         data, err = sc.parse_plan_safety(pp.read_text(encoding="utf-8"))
         self.assertIsNone(data)
         self.assertIn("embstack-safety", err)
+
+    def test_uid_quality_none_project_passes(self):
+        safety = json.loads(json.dumps(GOOD_SAFETY))
+        safety["target"]["uid_quality"] = "none"
+        safety["high_risk_whitelist"] = [x for x in safety["high_risk_whitelist"] if x != "read_uid"]
+        proj = self._project(safety=safety)
+        vj = proj / ".agents/skills/verify-demo/verify.json"
+        data = json.loads(vj.read_text(encoding="utf-8"))
+        data["safety"] = safety
+        data["actions"].pop("read_uid", None)
+        data.pop("read_uid_evidence", None)
+        vj.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        r = sc.check_project(proj)
+        self.assertTrue(r.ok, r.errors)
 
     def test_crlf_plan_hash_stable(self):
         text = "# 方案\n\n内容\n"

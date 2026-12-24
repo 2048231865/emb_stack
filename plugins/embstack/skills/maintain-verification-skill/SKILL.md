@@ -30,7 +30,7 @@ disable-model-invocation: true
 
 0. **定位目标并迁移旧位置。** 找 `.agents/skills/verify-*/`（正文有 launch/drive 段和 features 卡片）。多个候选就问用户；一个都没有就停下指向 **create-verification-skill**，不凭空造目标。
    - 只有旧路径 `.cursor/skills/verify-<target>/` 时，迁移到规范目录 `.agents/skills/verify-<target>/`：有 git 跟踪用 `git mv`，否则移动；删掉空的旧目录；写指针 `.claude/skills/verify-<target>/SKILL.md`（只指向规范目录，不复制正文）；把技能正文、卡片、脚本里对旧路径的引用改成新路径。
-   - 旧 `verify.json` 缺 `schema_version` 时做 schema 迁移：补 `schema_version`、`target`、`target_kind`（以 `plan.md` 为准，计划没写就问用户，不猜）、`tool_sha256`（对 `scripts/run_tool.py` 现算）、`protocol_sha256`（放在 `safety` 外）；旧 `safety` 字段按新结构映射后与 `plan.md` 的安全包络比对，不一致只报告差异、不静默改写。旧动作条目缺 `action_id`/`touches`/`effects` 的逐项列出并请用户确认，缺 `irreversible_kind` 的不可逆动作不自动补，报告为不合法。
+   - 旧 `verify.json` 缺 `schema_version` 时做 schema 迁移：补 `schema_version`、`target`、`target_kind`（以 `plan.md` 为准，计划没写就问用户，不猜）、`tool_sha256`（对 `scripts/run_tool.py` 现算）、`protocol_sha256`（放在 `safety` 外）；旧 `safety` 字段按新结构映射后与 `plan.md` 的安全包络比对，不一致只报告差异、不静默改写。迁移时一并处理：`safety.target.uid_quality`（`unique | weak | none`，`none` 时确认没有 `read_uid`、`verify.json.read_uid_evidence` 可省略）、`safety.target.link_kind`（可选，不得留 T）、action 的 `link_mode: probe | direct`（`safe_stop` 必须显式写；有 `probe_enum` 时默认 `probe` 否则 `direct`）、`verify.json.probe_enum` / `supports_probe_sn`、`read_uid_evidence`（`uid_quality` 为 `unique/weak` 时必填非空，按渠道写）、`mcp_readonly` 允许字符串或对象条目。旧动作条目缺 `action_id`/`touches`/`effects` 的逐项列出并请用户确认，缺 `irreversible_kind` 的不可逆动作不自动补，报告为不合法。发现旧合同仍带 `probe_sn`/`probe_confirmed`/`probe-only` 等旧字段时，说明新接口已不接受，提示用户重建合同或按 `run_tool --confirm-link` 重绑，不手改合同。
 
 1. **索引与映射。** 读 `features/README.md` 并 glob 同目录文件，修缺失、多余、重复、失效条目。把 `plan.md` 的验收标准与卡片 ID 逐条映射，缺少对应卡片就新增或报告“需新增卡片”；卡片四段式固定为 `Sub-features`、`How to get to it (user POV)`、`Driving it with <harness>`、`Gotchas`。
 
@@ -41,10 +41,11 @@ disable-model-invocation: true
 
 3. **安全包络与白名单核对。** 重新解析 `plan.md` 的 ` ```embstack-safety ` 块，与 `verify.json.safety` 按规范化 JSON（`sort_keys=True, separators=(',', ':'), ensure_ascii=False`）比对。
 
-   - 一致：只核对结构与必填项（`high_risk_whitelist`、`limits`、`forbidden`、`authorization_scope`（预授权不可逆在 `authorization_scope.irreversible`）、`safe_stop`、`target.block_device`、`target.uid_quality`；`hardware` 缺 `uid_quality` 报告不合法；`protocol_sha256` 不在 `safety` 内）。
+   - 一致：只核对结构与必填项（`high_risk_whitelist`、`limits`、`forbidden`、`authorization_scope`（预授权不可逆在 `authorization_scope.irreversible`）、`safe_stop`、`target.block_device`、`target.uid_quality`（`unique | weak | none`，`hardware` 缺 `uid_quality` 报告不合法）、`target.link_kind`（可选，`debug_probe | adapter | endpoint | none`）；`protocol_sha256` 不在 `safety` 内）。`uid_quality` 为 `unique/weak` 时 `verify.json.read_uid_evidence` 必须非空且按渠道写；为 `none` 时不要求也不允许登记 `read_uid`。
    - 不一致：报告差异，不覆盖。这是 safety 漂移：恢复后要重新生成合同并口头重新授权，由用户决定。
+   - 提出的 safety 变更或迁移差异先按草稿规则写进 `.agents/local/drafts/verify-<target>/maintain-<主题>.md`，把绝对路径、差异摘要和重点给用户看，再按 re-plan/批准流程处理（safety 变更回设计评审并重新批准，不自行改 `plan.md` 或 `verify.json.safety`）；草稿确认后保留。
 
-   白名单与 `actions` 的差集三类分开报告：白名单有但 `actions` 没有（缺口，补登记）；`actions` 里有、不在白名单、也非 `irreversible` 的高危动作（漂移，报告）；未预授权 `irreversible` 动作（合法差集，保留）。按 `touches` + `effects` 复核每个动作的 `hazard`，违规的逐项报告。`hardware` 必须有可用的 `read_uid` 与（带执行器时）`safe_stop`；`mcp_readonly` 只能列不 attach/halt/reset 的只读工具，增删记入合同低危变更日志（`software` 记 `.agents/local/<slug>.json`）并在汇报时告知用户。
+   白名单与 `actions` 的差集三类分开报告：白名单有但 `actions` 没有（缺口，补登记）；`actions` 里有、不在白名单、也非 `irreversible` 的高危动作（漂移，报告）；未预授权 `irreversible` 动作（合法差集，保留）。按 `touches` + `effects` 复核每个动作的 `hazard`，复核 `link_mode` 取值、`safe_stop` 是否显式写了 `link_mode`、与 `probe_enum` 的一致性，违规的逐项报告。`hardware` 在 `uid_quality` 为 `unique/weak` 时必须有可用的 `read_uid`，带执行器时必须有 `safe_stop`；`mcp_readonly` 只能列不 attach/halt/reset 的只读工具，增删记入合同低危变更日志（`software` 记 `.agents/local/<slug>.json`）并在汇报时告知用户。
 
 4. **源码扫描。** 每个 feature 文件派一个全新的只读子代理，并发执行。模型和 effort 按 `~/.claude/rules/embstack.md` 的“调研子代理”选，并告诉用户。每个子代理从源码回答“这个用户可见功能怎么工作”，标出可能的文档漂移并给引用，返回一份简短的实跑配方。子代理不驱动目标、不碰板、不改文件。返回格式：功能摘要 / 源码入口 / 可能的漂移（或没有） / 一份配方。
 
@@ -54,7 +55,7 @@ disable-model-invocation: true
    - 每次驱动前跑 Doctor；会话为单位时每个新会话前跑一次，驱动失败后再跑；Doctor 看不到的（进程正常但界面/固件卡死）复位或重启到已知状态，不靠运气；实例异常后没重新体检过就不驱动。
    - 证据在每个 Cleanup 后都还在命名位置，实际检查，不假设；Cleanup 不删证据。
    - 驱动启动的东西不能活过它的用途；失败迭代的残留按会话清理（共享实例只清残留，不清实例）。
-   - `hardware` 目标：碰板动作只能走 `run_tool.py` 登记动作；方案未批准、合同缺失/失效、会话不在其中、无台架授权时，只跑无硬件部分（golden smoke、静态校验、源码核对），把实跑项记 `blocked-physical:` 并留到有授权的闭环执行。UID 读不到按 `probe-only` 降级规则办，`link_fail` 不降级、硬件暂停。
+   - `hardware` 目标：碰板动作只能走 `run_tool.py` 登记动作；方案未批准、合同缺失/失效、会话不在其中、无台架授权时，只跑无硬件部分（golden smoke、静态校验、源码核对），把实跑项记 `blocked-physical:` 并留到有授权的闭环执行。`uid_quality=none` 时无 UID 读取与复读，按链路标识 + 断电台架登记进入 `link-only`；`unique/weak` 下 UID 读不到按 `link-only` 降级规则办，`link_fail` 不降级、硬件暂停。
    - Doctor 因技能漂移失败时算漂移，改完重试一次（只重启被改动影响的东西）再判 `blocked`。某 feature 到不了，只有写出具体前置条件（认证、权限、系统、外部状态）和尝试过的路径才算 `verified-unreachable`；卡片漏写该前置条件就是漂移。任何脚本修正都要实跑重新证明。
    - 最后一次驱动之后再做总清理（包括重新证明用的驱动）。
 

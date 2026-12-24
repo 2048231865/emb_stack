@@ -76,7 +76,7 @@ fi
 # Known flashing/debug tool families used by the raw fallback (missing
 # interpreter or parser/runtime error).  Keep roughly in sync with
 # guard_debug_tools.py.
-RAW_PATTERN='openocd|pyocd|probe-rs|jlink|nrfjprog|stm32_programmer|st-link|stm32flash|st-flash|esptool|idf\.py|avrdude|bossac|dfu-util|dfu-programmer|flashrom|hpm[_-][a-z0-9_-]*(mfg|isp|program|flash)|hpm_isp|arm-none-eabi-gdb|[^a-z0-9]gdb([^a-z0-9]|$)|fastboot|[^a-z0-9]adb[[:space:]]|make[[:space:]]+(flash|burn|program|erase)|west[[:space:]]+(flash|debug|erase)|dd[^|;&]*of=|(^|[^a-z0-9])(flash|burn|erase)(\.sh|\.py|\.bat|\.cmd|[^a-z0-9]|$)'
+RAW_PATTERN='openocd|pyocd|probe-rs|jlink|nrfjprog|stm32_programmer|st-link|stm32flash|st-flash|esptool|idf\.py|avrdude|bossac|dfu-util|dfu-programmer|flashrom|hpm[_-][a-z0-9_-]*(mfg|isp|program|flash)|hpm_isp|arm-none-eabi-gdb|[^a-z0-9]gdb([^a-z0-9]|$)|fastboot|[^a-z0-9]adb[[:space:]]|make[[:space:]]+(flash|burn|program|erase)|west[[:space:]]+(flash|debug|erase)|dd[^|;&]*of=|(^|[^a-z0-9])(flash|burn|erase)\.(sh|py|bat|cmd)([^a-z0-9]|$)'
 
 raw_fallback() {
   # $1 = path of the raw stdin capture; $2 = why we fell back.
@@ -117,7 +117,9 @@ if [ "$MODE" = "compact-reminder" ]; then
     # No interpreter: nothing to inject.  Never break session startup.
     exit 0
   fi
-  "${PY[@]}" "$SCRIPT_DIR/compact_reminder.py" < "$TMPFILE"
+  # Force UTF-8 for the child interpreter so hook JSON on stdin is never
+  # decoded with the Windows locale code page (GBK) by compact_reminder.py.
+  PYTHONUTF8=1 PYTHONIOENCODING=utf-8 "${PY[@]}" "$SCRIPT_DIR/compact_reminder.py" < "$TMPFILE"
   exit 0
 fi
 
@@ -126,7 +128,7 @@ if [ "${#PY[@]}" -eq 0 ]; then
   exit $?
 fi
 
-"${PY[@]}" "$SCRIPT_DIR/guard_debug_tools.py" < "$TMPFILE"
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 "${PY[@]}" "$SCRIPT_DIR/guard_debug_tools.py" < "$TMPFILE"
 rc=$?
 case "$rc" in
   0) exit 0 ;;

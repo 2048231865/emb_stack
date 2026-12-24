@@ -27,7 +27,8 @@ aid = data.get("action_id")
 local = root / ".agents" / "local"
 local.mkdir(parents=True, exist_ok=True)
 rec = {"action_id": aid, "params": data.get("params"), "probe_sn": data.get("probe_sn"),
-       "env_probe": os.environ.get("EMBSTACK_PROBE_SN"), "uid": data.get("uid"),
+       "link_id": data.get("link_id"), "env_probe": os.environ.get("EMBSTACK_PROBE_SN"),
+       "env_link": os.environ.get("EMBSTACK_LINK_ID"), "uid": data.get("uid"),
        "level": data.get("identity_level"), "session_id": data.get("session_id")}
 with open(local / "calls.jsonl", "a", encoding="utf-8") as f:
     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -53,7 +54,8 @@ with open(local / "calls.jsonl", "a", encoding="utf-8") as f:
                         "env_probe": os.environ.get("EMBSTACK_PROBE_SN")}) + "\n")
 p = root / "fake_uid.json"
 if not p.exists():
-    print(json.dumps({"result": "unavailable", "evidence": {"idcode": "0x1234"}}))
+    print(json.dumps({"result": "unavailable",
+                      "evidence": {"idcode": "0x1234", "chip": "HPM6E8Y"}}))
     sys.exit(0)
 cfg = json.loads(p.read_text(encoding="utf-8"))
 if cfg.get("sleep"):
@@ -87,7 +89,10 @@ local = root / ".agents" / "local"
 local.mkdir(parents=True, exist_ok=True)
 phase = data.get("phase", "")
 with open(local / "protect.log", "a", encoding="utf-8") as f:
-    f.write(phase + "\n")
+    f.write(json.dumps({"phase": phase, "link_id": data.get("link_id"),
+                        "probe_sn": data.get("probe_sn"),
+                        "env_link": os.environ.get("EMBSTACK_LINK_ID"),
+                        "env_probe": os.environ.get("EMBSTACK_PROBE_SN")}) + "\n")
 if phase == "before" and (local / "fault_before").exists():
     sys.exit(2)
 if phase == "after" and (local / "fault_after").exists():
@@ -168,7 +173,8 @@ class RunToolBase(unittest.TestCase):
         self.add_action("reset", hazard="high", touches="target", effects=["reset"])
         self.add_action("drive", hazard="high", touches="target", effects=["actuate"],
                         protection_check={"command": ["scripts/protect.py"], "timeout": 20})
-        self.add_action("safe_stop", hazard="high", touches="target", effects=["actuate"])
+        self.add_action("safe_stop", hazard="high", touches="target", effects=["actuate"],
+                        link_mode="probe")
         self.add_action("read_reg", hazard="none", touches="probe", effects=["read"])
         self.add_action("bad_attach", hazard="none", touches="probe", effects=["read", "attach"])
         self.add_action("otp_write", hazard="high", touches="target", effects=["program"],
@@ -213,6 +219,7 @@ class RunToolBase(unittest.TestCase):
             "target_kind": target_kind,
             "tool_sha256": self.tool_sha,
             "lock_ttl_seconds": 1800,
+            "read_uid_evidence": ["idcode"],
             "probe_enum": {"script": "scripts/enum_probes.py"},
             "safety": self.safety if target_kind == "hardware" else {},
             "actions": self.actions,
@@ -303,13 +310,21 @@ class RunToolBase(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r
 
-    def confirm_probe(self, sn="PROBE-1"):
-        args = ["--confirm-probe", "--slug", SLUG]
-        if sn is not None:
-            args += ["--probe-sn", sn]
-        r = self.cli(*args)
+    def confirm_link(self, sn="PROBE-1", alias=False, use_plugin=False):
+        if alias:
+            args = ["--confirm-probe", "--slug", SLUG]
+            if sn is not None:
+                args += ["--probe-sn", sn]
+        else:
+            args = ["--confirm-link", "--slug", SLUG]
+            if sn is not None:
+                args += ["--link-id", sn]
+        r = self.cli(*args, use_plugin=use_plugin)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r
+
+    def confirm_probe(self, sn="PROBE-1"):
+        return self.confirm_link(sn)
 
     def set_bench(self, power="off", actuators=None, note="user said so"):
         args = ["--set-bench", "--slug", SLUG, "--power", power, "--note", note]
@@ -369,6 +384,33 @@ class RunToolBase(unittest.TestCase):
             self.set_bench(bench_power, "off")
         self.clear_calls()
         return c
+
+    def make_none_hardware(self, keep_read_uid=False):
+        """把 safety.target.uid_quality 设为 none（默认移除 read_uid 标准动作）。"""
+        self.safety["target"]["uid_quality"] = "none"
+        if not keep_read_uid:
+            self.actions.pop("read_uid", None)
+        self.safety["high_risk_whitelist"] = [a for a in self.safety["high_risk_whitelist"]
+                                              if a != "read_uid"]
+        self.safety["authorization_scope"]["actions"] = [
+            a for a in self.safety["authorization_scope"]["actions"] if a != "read_uid"]
+        self.make_hardware()
+
+    def protect_log(self):
+        p = self.root / ".agents" / "local" / "protect.log"
+        if not p.is_file():
+            return []
+        return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+    def rewrite_contract(self, mutate):
+        """直接改写 active 合同并同步摘要（用于模拟旧合同/篡改）。"""
+        path = self.root / ".agents" / "contracts" / "active" / f"{SLUG}.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        mutate(data)
+        canon = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        write_text(path, canon + "\n")
+        write_text(self.root / ".agents" / "local" / "contracts" / f"{SLUG}.sha256",
+                   hashlib.sha256(canon.encode("utf-8")).hexdigest() + "\n")
 
 
 class TestCanonicalAndContract(RunToolBase):
@@ -590,7 +632,9 @@ class TestUnboundAndIdentity(RunToolBase):
         c = self.calls()[-1]
         self.assertEqual(c["action_id"], "flash")
         self.assertEqual(c["probe_sn"], "PROBE-1")
+        self.assertEqual(c["link_id"], "PROBE-1")
         self.assertEqual(c["env_probe"], "PROBE-1")
+        self.assertEqual(c["env_link"], "PROBE-1")
         self.assertEqual(c["uid"], "UID-1234")
 
     def test_weak_uid_degrades_to_probe_only(self):
@@ -599,11 +643,12 @@ class TestUnboundAndIdentity(RunToolBase):
         self.create_contract()
         self.confirm_probe()
         self.set_bench("off", "off")
-        self.write_uid({"result": "ok", "uid": "WEAK-1", "evidence": {"chip": "HPM6E8Y"}})
+        self.write_uid({"result": "ok", "uid": "WEAK-1",
+                        "evidence": {"chip": "HPM6E8Y", "idcode": "0x1"}})
         r = self.bind()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         c = self.contract()
-        self.assertEqual(c["identity_level"], "probe-only")
+        self.assertEqual(c["identity_level"], "link-only")
         self.assertEqual(c["target_uid"], "WEAK-1")
         self.assertEqual(c["identity_reason"], "weak_uid")
         self.clear_calls()
@@ -620,7 +665,7 @@ class TestUnboundAndIdentity(RunToolBase):
         r = self.bind()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         c = self.contract()
-        self.assertEqual(c["identity_level"], "probe-only")
+        self.assertEqual(c["identity_level"], "link-only")
         self.assertEqual(c["identity_reason"], "uid_unavailable")
         self.clear_calls()
         r = self.run_action("flash")
@@ -678,7 +723,7 @@ class TestUnboundAndIdentity(RunToolBase):
         r = self.rebind("--power", "off", "--actuators", "off")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         c = self.contract()
-        self.assertEqual(c["identity_level"], "probe-only")
+        self.assertEqual(c["identity_level"], "link-only")
         self.assertFalse(c["identity_hold"])
         r = self.run_action("flash")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -753,7 +798,7 @@ class TestUnboundAndIdentity(RunToolBase):
         self.set_bench("off", "off")
         self.write_uid({"result": "unavailable", "evidence": {"idcode": "0xabc"}})
         self.assertEqual(self.bind().returncode, 0)
-        self.assertEqual(self.contract()["identity_level"], "probe-only")
+        self.assertEqual(self.contract()["identity_level"], "link-only")
         self.set_bench("off", "off")
         self.write_uid({"result": "ok", "uid": "UID-777", "evidence": {"idcode": "0xabc"}})
         r = self.run_action("flash")
@@ -819,12 +864,13 @@ class TestUnboundAndIdentity(RunToolBase):
         self.write_uid({"result": "ok", "uid": "UID-1234", "evidence": {"idcode": "0x1"}})
         r = self.bind()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIsNone(self.contract()["probe_sn"])
-        self.assertTrue(self.contract()["probe_confirmed"])
+        self.assertIsNone(self.contract()["link_id"])
+        self.assertEqual(self.contract()["link_confirm_mode"], "single")
+        self.assertTrue(self.contract()["link_confirmed"])
         r = self.run_action("flash")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_no_sn_link_uses_enumerated_single_probe(self):
+    def test_no_sn_link_passes_empty_without_enum(self):
         self.make_hardware()
         self.create_contract()
         self.confirm_probe(None)
@@ -835,7 +881,11 @@ class TestUnboundAndIdentity(RunToolBase):
         self.clear_calls()
         r = self.run_action("flash")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.calls()[-1]["probe_sn"], "PROBE-1")
+        # 支持指定链路标识的工具：合同 link_id 为空就直接传空，不枚举
+        self.assertIsNone(self.calls()[-1]["link_id"])
+        self.assertIsNone(self.calls()[-1]["probe_sn"])
+        self.assertIsNone(self.calls()[-1]["env_link"])
+        self.assertIsNone(self.calls()[-1]["env_probe"])
 
 
 class TestLocksAndSessions(RunToolBase):
@@ -1082,7 +1132,7 @@ class TestLowHazardAndTAndProtection(RunToolBase):
         self.set_bench("off", "off")
         self.write_uid({"result": "unavailable", "evidence": {"idcode": "0x1"}})
         self.assertEqual(self.bind().returncode, 0)
-        self.assertEqual(self.contract()["identity_level"], "probe-only")
+        self.assertEqual(self.contract()["identity_level"], "link-only")
         r = self.run_action("flash", {"addr": 500})
         self.assertEqual(r.returncode, 1)
         self.assertIn("安全限值", r.stdout + r.stderr)
@@ -1645,6 +1695,479 @@ class TestSoftware(RunToolBase):
         self.assertEqual(local["low_hazard_log"][-1]["action_id"], "host_task")
         self.assertEqual(local["low_hazard_log"][-1]["source"], "log-low-hazard")
 
+
+
+class TestLinkIdentityContract(RunToolBase):
+    def test_contract_link_fields_and_confirm_link(self):
+        self.make_hardware()
+        self.create_contract()
+        c = self.contract()
+        self.assertIsNone(c["link_id"])
+        self.assertIsNone(c["link_confirm_mode"])
+        self.assertFalse(c["link_confirmed"])
+        self.assertEqual(c["identity_level"], "unbound")
+        self.confirm_link("LINK-A")
+        c = self.contract()
+        self.assertEqual(c["link_id"], "LINK-A")
+        self.assertEqual(c["link_confirm_mode"], "id")
+        self.assertTrue(c["link_confirmed"])
+
+    def test_confirm_link_single_mode(self):
+        self.make_hardware()
+        self.create_contract()
+        self.confirm_link(None)
+        c = self.contract()
+        self.assertIsNone(c["link_id"])
+        self.assertEqual(c["link_confirm_mode"], "single")
+        self.assertTrue(c["link_confirmed"])
+
+    def test_confirm_probe_and_probe_sn_alias_equivalent(self):
+        outcomes = []
+        for use_alias in (False, True):
+            with self.subTest(alias=use_alias):
+                self.setUp()
+                self.make_hardware()
+                self.create_contract()
+                self.confirm_link("SN-9", alias=use_alias)
+                c = self.contract()
+                outcomes.append((c["link_id"], c["link_confirm_mode"], c["link_confirmed"]))
+                self.assertEqual(c["history"][-1]["op"], "confirm-link")
+        self.assertEqual(outcomes[0], outcomes[1])
+        self.assertEqual(outcomes[0], ("SN-9", "id", True))
+
+    def test_plugin_copy_accepts_confirm_link(self):
+        self.make_hardware()
+        self.create_contract(use_plugin=True)
+        r = self.cli("--confirm-link", "--slug", SLUG, "--link-id", "PL-1", use_plugin=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        c = self.contract()
+        self.assertEqual(c["link_id"], "PL-1")
+        self.assertEqual(c["link_confirm_mode"], "id")
+        r = self.cli("--set-bench", "--slug", SLUG, "--power", "off", "--actuators", "off",
+                     use_plugin=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.cli("--confirm-link", "--slug", SLUG, use_plugin=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.contract()["link_confirm_mode"], "single")
+        self.assertIsNone(self.contract()["link_id"])
+
+    def test_legacy_contract_rejected_with_rebuild_hint(self):
+        for legacy_kind in ("probe_sn", "probe-only-level"):
+            with self.subTest(legacy=legacy_kind):
+                self.setUp()
+                self.ready_bound()
+                if legacy_kind == "probe_sn":
+                    def mut(c):
+                        c["probe_sn"] = "PROBE-1"
+                        c["probe_confirmed"] = True
+                else:
+                    def mut(c):
+                        c["identity_level"] = "probe-only"
+                self.rewrite_contract(mut)
+                r = self.run_action("flash")
+                self.assertEqual(r.returncode, 1)
+                out = r.stdout + r.stderr
+                self.assertIn("旧合同", out)
+                self.assertIn("--create", out)
+                self.assertIn("maintain", out)
+                # safe_stop 始终可用
+                self.clear_calls()
+                r = self.run_action("safe_stop")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                # --create 可重建旧合同
+                r = self.cli("--create", "--slug", SLUG, "--approval-words", "重建合同")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                c = self.contract()
+                self.assertNotIn("probe_sn", c)
+                self.assertIn("link_confirm_mode", c)
+
+
+class TestLinkModeAndDirect(RunToolBase):
+    def test_link_mode_direct_does_not_enumerate_and_passes_contract_link(self):
+        self.ready_bound()
+        self.add_action("can_send", hazard="none", touches="probe", effects=["read"],
+                        link_mode="direct")
+        self.refresh()
+        self.write_probes({"fail": True})
+        self.clear_calls()
+        r = self.run_action("can_send")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls()[-1]["link_id"], "PROBE-1")
+        self.assertEqual(self.calls()[-1]["probe_sn"], "PROBE-1")
+        self.assertEqual(self.calls()[-1]["env_link"], "PROBE-1")
+
+    def test_default_direct_when_no_probe_enum(self):
+        self.ready_bound()
+        self.verify_overrides["probe_enum"] = None
+        self.refresh()
+        self.write_probes({"fail": True})  # 枚举脚本会失败：若被调用则会出错
+        self.clear_calls()
+        r = self.run_action("read_reg")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls()[-1]["link_id"], "PROBE-1")
+
+    def test_action_level_supports_probe_sn_overrides_verify(self):
+        self.actions["flash"]["supports_probe_sn"] = True
+        self.verify_overrides["supports_probe_sn"] = False
+        self.ready_bound()
+        self.write_probes({"probes": [{"sn": "OTHER-1"}, {"sn": "OTHER-2"}]})
+        self.clear_calls()
+        r = self.run_action("flash")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls()[-1]["link_id"], "PROBE-1")
+
+
+class TestSafeStopLinkRules(RunToolBase):
+    def test_safe_stop_missing_link_mode_rejected(self):
+        self.make_hardware()
+        self.create_contract()
+        self.actions["safe_stop"].pop("link_mode")
+        self.refresh()
+        r = self.run_action("safe_stop")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("link_mode", r.stdout + r.stderr)
+        self.assertEqual(self.called_actions(), [])
+
+    def test_safe_stop_direct_uses_contract_link_without_probe_enum(self):
+        self.actions["safe_stop"]["link_mode"] = "direct"
+        self.verify_overrides["probe_enum"] = None
+        self.make_hardware()
+        self.create_contract()
+        self.confirm_link("CAN-0")
+        self.set_bench("off", "off")
+        self.write_probes({"fail": True})
+        r = self.run_action("safe_stop")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        c = self.calls()[-1]
+        self.assertEqual(c["action_id"], "safe_stop")
+        self.assertEqual(c["link_id"], "CAN-0")
+        self.assertEqual(c["probe_sn"], "CAN-0")
+
+    def test_safe_stop_active_single_no_link_does_not_use_archive(self):
+        self.make_hardware()
+        self.create_contract()
+        self.confirm_link("OLD-ARCHIVE")
+        self.set_bench("off", "off")
+        self.assertEqual(self.cli("--archive", "--slug", SLUG).returncode, 0)
+        # 新合同：single 且无 link_id
+        self.create_contract()
+        self.confirm_link(None)
+        self.write_probes({"probes": [{"sn": "P1"}, {"sn": "P2"}]})  # 若枚举会报多个
+        self.clear_calls()
+        r = self.run_action("safe_stop")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNone(self.calls()[-1]["link_id"])
+        out = r.stdout + r.stderr
+        self.assertIn("确认", out)
+
+    def test_safe_stop_active_single_no_link_supports_false_no_enum(self):
+        self.make_hardware()
+        self.create_contract()
+        self.confirm_link(None)
+        self.verify_overrides["supports_probe_sn"] = False
+        self.refresh()
+        self.write_probes({"probes": [{"sn": "P1"}, {"sn": "P2"}]})
+        self.clear_calls()
+        r = self.run_action("safe_stop")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNone(self.calls()[-1]["link_id"])
+
+    def test_safe_stop_active_missing_falls_back_to_archive_link(self):
+        self.make_hardware()
+        self.create_contract()
+        self.confirm_link("ARCH-LINK")
+        self.set_bench("off", "off")
+        self.assertEqual(self.cli("--archive", "--slug", SLUG).returncode, 0)
+        self.write_probes({"probes": [{"sn": "X1"}, {"sn": "X2"}]})
+        self.clear_calls()
+        r = self.run_action("safe_stop")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls()[-1]["link_id"], "ARCH-LINK")
+
+    def test_safe_stop_probe_supports_true_enum_zero_or_multi_demands_power_off(self):
+        self.make_hardware()
+        self.create_contract()
+        for probes in ({"probes": []}, {"probes": [{"sn": "P1"}, {"sn": "P2"}]}, {"fail": True}):
+            with self.subTest(probes=probes):
+                self.setUp()
+                self.make_hardware()
+                self.create_contract()
+                self.write_probes(probes)
+                r = self.run_action("safe_stop")
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("断电", r.stdout + r.stderr)
+                self.assertTrue((self.root / ".agents" / "local" / "hardware_halt.json").is_file())
+                self.assertEqual(self.called_actions(), [])
+
+    def test_safe_stop_probe_not_supports_recorded_multi_still_errors(self):
+        self.make_hardware()
+        self.create_contract()
+        self.confirm_link("REC-1")
+        self.verify_overrides["supports_probe_sn"] = False
+        self.refresh()
+        self.write_probes({"probes": [{"sn": "REC-1"}, {"sn": "REC-2"}]})
+        r = self.run_action("safe_stop")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("断电", r.stdout + r.stderr)
+        self.assertEqual(self.called_actions(), [])
+
+
+class TestNoneUidQuality(RunToolBase):
+    def test_none_confirm_then_bench_migrates_and_is_idempotent(self):
+        self.make_none_hardware()
+        self.create_contract()
+        self.confirm_link("L-NONE")
+        c = self.contract()
+        self.assertEqual(c["identity_level"], "unbound")
+        self.set_bench("off", "off")
+        c = self.contract()
+        self.assertEqual(c["identity_level"], "link-only")
+        self.assertEqual(c["identity_reason"], "uid_quality_none")
+        # 重复调用幂等
+        self.set_bench("off", "off")
+        self.confirm_link("L-NONE")
+        c = self.contract()
+        self.assertEqual(c["identity_level"], "link-only")
+        self.assertEqual(c["identity_reason"], "uid_quality_none")
+
+    def test_none_bench_then_confirm_migrates(self):
+        self.make_none_hardware()
+        self.create_contract()
+        self.set_bench("off", "off")
+        self.assertEqual(self.contract()["identity_level"], "unbound")
+        self.confirm_link("L-NONE")
+        c = self.contract()
+        self.assertEqual(c["identity_level"], "link-only")
+        self.assertEqual(c["identity_reason"], "uid_quality_none")
+
+    def test_none_power_on_does_not_migrate_until_off(self):
+        self.make_none_hardware()
+        self.create_contract()
+        self.confirm_link("L-NONE")
+        r = self.set_bench("on", "off")
+        self.assertIn("未断电", r.stdout + r.stderr)
+        self.assertEqual(self.contract()["identity_level"], "unbound")
+        r = self.confirm_link("L-NONE")
+        self.assertIn("未断电", r.stdout + r.stderr)
+        self.assertEqual(self.contract()["identity_level"], "unbound")
+        self.set_bench("off", "on")
+        self.assertEqual(self.contract()["identity_level"], "unbound")
+        self.set_bench("off", "off")
+        c = self.contract()
+        self.assertEqual(c["identity_level"], "link-only")
+        self.assertEqual(c["identity_reason"], "uid_quality_none")
+
+    def test_none_no_read_uid_reread_and_flash_allowed_with_limits(self):
+        self.make_none_hardware()
+        self.create_contract()
+        self.confirm_link("L-NONE")
+        self.set_bench("off", "off")
+        self.clear_calls()
+        r = self.run_action("flash")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.called_actions(), ["flash"])
+        c = self.contract()
+        self.assertIsNone(c["uid_checked_session"])
+        self.assertIsNone(c["target_uid"])
+        self.assertEqual(c["identity_level"], "link-only")
+        r = self.run_action("flash", {"addr": 500})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("安全限值", r.stdout + r.stderr)
+
+    def test_none_bind_and_rebind_rejected(self):
+        self.make_none_hardware()
+        self.create_contract()
+        self.confirm_link("L-NONE")
+        self.set_bench("off", "off")
+        r = self.bind()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("uid_quality=none", r.stdout + r.stderr)
+        r = self.rebind()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("uid_quality=none", r.stdout + r.stderr)
+
+    def test_none_with_registered_read_uid_rejected(self):
+        self.make_none_hardware(keep_read_uid=True)
+        self.refresh()
+        r = self.cli("--create", "--slug", SLUG, "--approval-words", "开始")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("read_uid", r.stdout + r.stderr)
+        # 手工写一份合同（绕过 create）后，执行 read_uid / flash 也被拒
+        self.make_hardware()
+        self.rewrite_plan_safety_none_keep_read_uid()
+        r = self.run_action("read_uid")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("read_uid", r.stdout + r.stderr)
+        r = self.run_action("flash")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("read_uid", r.stdout + r.stderr)
+
+    def rewrite_plan_safety_none_keep_read_uid(self):
+        """写一份含 uid_quality=none 且仍登记 read_uid 的 plan/verify，并手工落一份合同（仅测试用）。"""
+        # 通过 rewrite_contract 无法建合同；直接复用 create 之前的状态：临时把 read_uid 从 verify 移除建合同
+        acts = dict(self.actions)
+        self.actions.pop("read_uid", None)
+        self.refresh()
+        self.create_contract()
+        self.actions = acts
+        self.refresh()
+
+    def test_none_unbound_until_link_confirmed(self):
+        self.make_none_hardware()
+        self.create_contract()
+        self.set_bench("off", "off")
+        r = self.run_action("flash")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unbound", r.stdout + r.stderr)
+        self.confirm_link("L-NONE")
+        r = self.run_action("flash")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_none_link_change_requires_bench_off_and_keeps_link_only(self):
+        self.make_none_hardware()
+        self.create_contract()
+        self.confirm_link("L-1")
+        self.set_bench("off", "off")
+        self.set_bench("on", "off")
+        r = self.cli("--confirm-link", "--slug", SLUG, "--link-id", "L-2")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("断电", r.stdout + r.stderr)
+        self.set_bench("off", "off")
+        self.confirm_link("L-2")
+        c = self.contract()
+        self.assertEqual(c["link_id"], "L-2")
+        self.assertEqual(c["identity_level"], "link-only")
+        self.assertIsNone(c["uid_checked_session"])
+
+
+class TestLinkChangeAndEvidence(RunToolBase):
+    def test_link_change_requires_bench_off_and_resets_identity(self):
+        self.ready_bound()
+        self.assertIsNotNone(self.contract()["uid_checked_session"])
+        self.set_bench("on", "off")
+        r = self.cli("--confirm-link", "--slug", SLUG, "--link-id", "NEW-LINK")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("断电", r.stdout + r.stderr)
+        self.assertEqual(self.contract()["link_id"], "PROBE-1")
+        self.assertEqual(self.contract()["identity_level"], "bound")
+        self.set_bench("off", "off")
+        r = self.cli("--confirm-link", "--slug", SLUG, "--link-id", "NEW-LINK")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        c = self.contract()
+        self.assertEqual(c["link_id"], "NEW-LINK")
+        self.assertEqual(c["link_confirm_mode"], "id")
+        self.assertEqual(c["identity_level"], "unbound")
+        self.assertIsNone(c["target_uid"])
+        self.assertIsNone(c["uid_checked_session"])
+        self.assertTrue(self.log_events("contract_link_change"))
+        r = self.run_action("flash")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unbound", r.stdout + r.stderr)
+        self.write_uid({"result": "ok", "uid": "UID-1234", "evidence": {"idcode": "0xabc"}})
+        r = self.bind()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.contract()["identity_level"], "bound")
+
+    def test_link_confirm_same_value_does_not_reset_identity(self):
+        self.ready_bound()
+        self.set_bench("off", "off")
+        r = self.cli("--confirm-link", "--slug", SLUG, "--link-id", "PROBE-1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        c = self.contract()
+        self.assertEqual(c["identity_level"], "bound")
+        self.assertEqual(c["target_uid"], "UID-1234")
+
+    def test_link_change_omitting_link_id_becomes_single(self):
+        self.ready_bound()
+        self.set_bench("off", "off")
+        r = self.cli("--confirm-link", "--slug", SLUG)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        c = self.contract()
+        self.assertIsNone(c["link_id"])
+        self.assertEqual(c["link_confirm_mode"], "single")
+        self.assertEqual(c["identity_level"], "unbound")
+        self.assertIsNone(c["target_uid"])
+
+    def test_read_uid_evidence_missing_or_empty_rejected(self):
+        for val in ([], None):
+            with self.subTest(value=val):
+                self.setUp()
+                self.make_hardware()
+                self.verify_overrides["read_uid_evidence"] = val
+                self.refresh()
+                self.create_contract()
+                self.confirm_link("L-1")
+                self.set_bench("off", "off")
+                self.write_uid({"result": "ok", "uid": "UID-1", "evidence": {"idcode": "0x1"}})
+                r = self.bind()
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("read_uid_evidence", r.stdout + r.stderr)
+                r = self.run_action("read_uid")
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("read_uid_evidence", r.stdout + r.stderr)
+
+    def test_read_uid_evidence_application_layer_and_unavailable_link_only(self):
+        self.make_hardware()
+        self.verify_overrides["read_uid_evidence"] = ["can_ack", "fw_version"]
+        self.refresh()
+        self.create_contract()
+        self.confirm_link("CAN-1")
+        self.set_bench("off", "off")
+        # 只带 SWD 默认字段（idcode/chip）不算证据 -> link_fail
+        self.write_uid({"result": "ok", "uid": "UID-APP",
+                        "evidence": {"idcode": "0x1", "chip": "HPM"}})
+        r = self.bind()
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.contract()["identity_level"], "unbound")
+        self.assertTrue(self.contract()["identity_hold"])
+        # 应用层证据齐全 -> ok
+        self.write_uid({"result": "ok", "uid": "UID-APP",
+                        "evidence": {"can_ack": "1", "fw_version": "1.2.3"}})
+        r = self.bind()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        c = self.contract()
+        self.assertEqual(c["identity_level"], "bound")
+        self.assertEqual(c["target_uid"], "UID-APP")
+        self.assertEqual(c["identity_evidence"]["evidence"]["can_ack"], "1")
+        # unavailable + 证据齐全 -> link-only
+        self.set_bench("off", "off")
+        self.write_uid({"result": "unavailable",
+                        "evidence": {"can_ack": "1", "fw_version": "1.2.3"}})
+        r = self.rebind("--power", "off", "--actuators", "off")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.contract()["identity_level"], "link-only")
+        self.assertFalse(self.contract()["identity_hold"])
+        # unavailable 但缺证据 -> link_fail，不降级
+        self.set_bench("off", "off")
+        self.write_uid({"result": "unavailable", "evidence": {"idcode": "0x1"}})
+        r = self.run_action("read_uid")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.contract()["identity_level"], "link-only")
+        self.assertTrue(self.contract()["identity_hold"])
+
+    def test_protection_check_gets_link_and_probe_fields(self):
+        self.ready_bound()
+        r = self.run_action("drive")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = self.protect_log()
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertEqual(row["link_id"], "PROBE-1")
+            self.assertEqual(row["probe_sn"], "PROBE-1")
+            self.assertEqual(row["env_link"], "PROBE-1")
+            self.assertEqual(row["env_probe"], "PROBE-1")
+
+    def test_status_shows_link_fields(self):
+        self.ready_bound()
+        r = self.cli("--status", "--slug", SLUG)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        c = out["contract"]
+        self.assertEqual(c["link_id"], "PROBE-1")
+        self.assertEqual(c["link_confirm_mode"], "id")
+        self.assertTrue(c["link_confirmed"])
+        self.assertNotIn("probe_sn", c)
+        self.assertNotIn("probe_confirmed", c)
 
 
 class TestMiscScripts(unittest.TestCase):

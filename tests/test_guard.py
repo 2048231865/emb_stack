@@ -371,15 +371,49 @@ class RunToolTests(GuardTestBase):
 
     def test_plugin_run_tool_contract_subcommands_allowed(self):
         plugin_rt = PLUGIN_ROOT / "scripts" / "run_tool.py"
-        for sub in ["--create", "--confirm-probe", "--set-bench", "--revoke", "--archive"]:
+        for sub in [
+            "--create",
+            "--confirm-probe",
+            "--confirm-link",
+            "--set-bench",
+            "--revoke",
+            "--archive",
+        ]:
             with self.subTest(sub=sub):
                 self.assertAllowed(self.decide_bash(f'python "{plugin_rt}" {sub} --slug demo'))
+        # Canonical confirm-link with link-id, and compatibility aliases.
+        self.assertAllowed(
+            self.decide_bash(f'python "{plugin_rt}" --confirm-link --link-id SN12345 --slug demo')
+        )
+        self.assertAllowed(
+            self.decide_bash(f'python "{plugin_rt}" --confirm-probe --probe-sn SN12345 --slug demo')
+        )
+        self.assertAllowed(
+            self.decide_bash(f'python "{plugin_rt}" --confirm-link --slug demo')
+        )
+        self.assertAllowed(
+            self.decide_bash(f'python "{plugin_rt}" --slug demo --confirm-link --link-id SN12345')
+        )
 
     def test_plugin_run_tool_board_action_denied(self):
         plugin_rt = PLUGIN_ROOT / "scripts" / "run_tool.py"
-        self.assertDenied(self.decide_bash(f'python "{plugin_rt}" --run flash'))
-        self.assertDenied(self.decide_bash(f'python "{plugin_rt}" --bind-identity'))
-        self.assertDenied(self.decide_bash(f'python "{plugin_rt}" --authorize-irreversible --action otp'))
+        for cmd in [
+            f'python "{plugin_rt}" --run flash',
+            f'python "{plugin_rt}" --bind-identity --slug demo',
+            f'python "{plugin_rt}" --rebind --slug demo',
+            f'python "{plugin_rt}" --log-low-hazard --slug demo',
+            f'python "{plugin_rt}" --authorize-irreversible --action otp --slug demo',
+            f'python "{plugin_rt}" --execute --action flash',
+            f'python "{plugin_rt}" --irreversible --action otp',
+            f'python "{plugin_rt}" run flash_app',
+            f'python "{plugin_rt}" run flash_app --params {{}}',
+            f'python "{plugin_rt}" --create --slug demo run flash_app',
+            f'python "{plugin_rt}" --create --slug demo --bind-identity',
+            # --link-id alone is not a contract subcommand.
+            f'python "{plugin_rt}" --link-id SN12345 --slug demo',
+        ]:
+            with self.subTest(cmd=cmd):
+                self.assertDenied(self.decide_bash(cmd))
 
     def test_relative_run_tool_with_dot_slash(self):
         self.add_verify("board")
@@ -583,6 +617,67 @@ class ShellHookTests(GuardTestBase):
         r = self.run_hook("this is not json at all")
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
         self.assertIn("warning", r.stderr.decode("utf-8", "replace"))
+
+    def _long_chinese_heredoc_command(self) -> str:
+        lines = [
+            "cat > .agents/plans/demo/plan.md <<'EOF'",
+            "# 方案：烧录与探针确认",
+            "",
+        ]
+        lines += [
+            f'- 第{i}条：使用 probe 枚举探针，分析 flash 烧录流程，参数 "x" 与 \'y\'，包含引号与中文注释。'
+            for i in range(80)
+        ]
+        lines += [
+            "EOF",
+            "python - <<'PY2'",
+            "import pathlib",
+            "p = pathlib.Path('.agents/plans/demo/plan.md')",
+            "text = p.read_text(encoding='utf-8')",
+            "print('已写入', len(text), '字符，检查 probe / flash 关键词')",
+            "PY2",
+        ]
+        return "\n".join(lines)
+
+    @unittest.skipUnless(BASH, "bash not available")
+    def test_long_multiline_chinese_heredoc_parsed_and_allowed(self):
+        cmd = self._long_chinese_heredoc_command()
+        self.assertGreater(len(cmd.encode("utf-8")), 4096)
+        # Direct evaluation.
+        self.assertAllowed(self.decide_bash(cmd))
+        # End-to-end via guard.sh with raw UTF-8 JSON (ensure_ascii=False).
+        payload_text = json.dumps(self.bash_payload(cmd), ensure_ascii=False)
+        self.assertGreater(len(payload_text.encode("utf-8")), 4096)
+        r = self.run_hook(payload_text)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        self.assertNotIn("invalid hook JSON", r.stderr.decode("utf-8", "replace"))
+        # Same payload through the Python entry point with a forced GBK stdio
+        # encoding (simulates the old Chinese-Windows locale bug).
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "gbk"
+        env.pop("PYTHONUTF8", None)
+        r2 = subprocess.run(
+            [sys.executable, str(GUARD_PY)],
+            input=payload_text.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            cwd=str(self.root),
+            timeout=60,
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr.decode("utf-8", "replace"))
+
+    @unittest.skipUnless(BASH, "bash not available")
+    def test_raw_fallback_not_triggered_by_bare_flash_word(self):
+        # Broken JSON whose raw text contains ordinary prose words "flash"/"probe".
+        r = self.run_hook(
+            "this is not json 但文本里出现 flash 和 probe 两个普通英文词，还有 python heredoc"
+        )
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        self.assertIn("warning", r.stderr.decode("utf-8", "replace"))
+        # Real tool family in raw text is still fail-closed.
+        r2 = self.run_hook("this is not json openocd -f x")
+        self.assertEqual(r2.returncode, 2, r2.stderr.decode("utf-8", "replace"))
 
     def test_non_embstack_scope_allows(self):
         other = self.dir / "plain"

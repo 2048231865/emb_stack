@@ -59,6 +59,7 @@ def base_verify(safety, **over):
         "target": "dev",
         "target_kind": "hardware",
         "safety": safety,
+        "read_uid_evidence": ["idcode", "chip_model"],
         "actions": {
             "read_uid": {"script": "scripts/read_uid.py", "sha256": "0" * 64, "hazard": "high",
                          "touches": "probe", "effects": ["read"]},
@@ -67,7 +68,7 @@ def base_verify(safety, **over):
             "reset": {"script": "scripts/reset.py", "sha256": "2" * 64, "hazard": "high",
                       "touches": "target", "effects": ["reset"]},
             "safe_stop": {"script": "scripts/safe_stop.py", "sha256": "3" * 64, "hazard": "high",
-                          "touches": "target", "effects": ["actuate"]},
+                          "touches": "target", "effects": ["actuate"], "link_mode": "direct"},
         },
     }
     v.update(over)
@@ -380,6 +381,114 @@ class TestReferences(ContractBase):
         proc = subprocess.run([sys.executable, str(SCRIPT), str(self.root / "nope.md")],
                               capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(proc.returncode, 2)
+
+
+class TestUidNoneAndLinkMode(ContractBase):
+    def test_uid_quality_none_passes_without_read_uid(self):
+        s = base_safety()
+        s["target"]["uid_quality"] = "none"
+        s["high_risk_whitelist"] = ["flash", "reset"]
+        verify = base_verify(s)
+        verify["actions"].pop("read_uid")
+        verify.pop("read_uid_evidence", None)
+        self.write(safety=s, verify=verify)
+        rc, out, err, data = self.run_check("--json")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(data["errors"], [])
+
+    def test_uid_quality_none_with_read_uid_action_rejected(self):
+        s = base_safety()
+        s["target"]["uid_quality"] = "none"
+        s["high_risk_whitelist"] = ["flash", "reset"]
+        verify = base_verify(s)
+        verify.pop("read_uid_evidence", None)
+        self.write(safety=s, verify=verify)
+        rc, out, err, data = self.run_check("--json")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("verify-read-uid-none", self.codes(data))
+
+    def test_unique_requires_nonempty_read_uid_evidence(self):
+        verify = base_verify(self.safety)
+        verify.pop("read_uid_evidence")
+        self.write(verify=verify)
+        rc, out, err, data = self.run_check("--json")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("verify-read-uid-evidence", self.codes(data))
+        # 空列表同样报错
+        verify["read_uid_evidence"] = []
+        self.write(verify=verify)
+        rc2, out2, _, data2 = self.run_check("--json")
+        self.assertEqual(rc2, 1, out2)
+        self.assertIn("verify-read-uid-evidence", self.codes(data2))
+
+    def test_application_layer_read_uid_evidence_passes(self):
+        verify = base_verify(self.safety)
+        verify["read_uid_evidence"] = ["can_ack", "fw_version"]
+        self.write(verify=verify)
+        rc, out, err, data = self.run_check("--json")
+        self.assertEqual(rc, 0, out + err)
+
+    def test_link_kind_valid_invalid_and_t(self):
+        for kind in ("debug_probe", "adapter", "endpoint", "none"):
+            s = base_safety()
+            s["target"]["link_kind"] = kind
+            self.write(safety=s)
+            rc, out, err, data = self.run_check("--json")
+            self.assertEqual(rc, 0, f"{kind}: {out + err}")
+        s = base_safety()
+        s["target"]["link_kind"] = "serial"
+        self.write(safety=s)
+        rc, out, _, data = self.run_check("--json")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("safety-link-kind", self.codes(data))
+        s = base_safety()
+        s["target"]["link_kind"] = {"value": None, "status": "T", "source": "待查"}
+        self.write(safety=s)
+        rc, out, _, data = self.run_check("--json")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("safety-t", self.codes(data))
+        # 其它未知 target 键仍然允许
+        s = base_safety()
+        s["target"]["link_kind"] = "adapter"
+        s["target"]["custom_note"] = "ok"
+        self.write(safety=s)
+        rc, out, err, data = self.run_check("--json")
+        self.assertEqual(rc, 0, out + err)
+
+    def test_safe_stop_missing_link_mode_rejected(self):
+        verify = base_verify(self.safety)
+        verify["actions"]["safe_stop"].pop("link_mode")
+        self.write(verify=verify)
+        rc, out, err, data = self.run_check("--json")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("verify-safe-stop-link-mode", self.codes(data))
+
+    def test_invalid_link_mode_rejected(self):
+        verify = base_verify(self.safety)
+        verify["actions"]["flash"]["link_mode"] = "serial"
+        self.write(verify=verify)
+        rc, out, err, data = self.run_check("--json")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("verify-link-mode", self.codes(data))
+
+    def test_probe_without_probe_enum_rejected_unless_supports_probe_sn(self):
+        verify = base_verify(self.safety)
+        verify["actions"]["flash"]["link_mode"] = "probe"
+        self.write(verify=verify)
+        rc, out, err, data = self.run_check("--json")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("verify-probe-enum", self.codes(data))
+        # supports_probe_sn=true 时允许（直接传 link_id，不枚举）
+        verify["actions"]["flash"]["supports_probe_sn"] = True
+        self.write(verify=verify)
+        rc2, out2, err2, data2 = self.run_check("--json")
+        self.assertEqual(rc2, 0, out2 + err2)
+        # 顶层配置 probe_enum 时默认 probe 也合法
+        verify3 = base_verify(self.safety)
+        verify3["probe_enum"] = {"cmd": "pyocd list --json"}
+        self.write(verify=verify3)
+        rc3, out3, err3, data3 = self.run_check("--json")
+        self.assertEqual(rc3, 0, out3 + err3)
 
 
 if __name__ == "__main__":
