@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "embstack/contract.schema.json",
+  "title": "embstack 授权合同 (.agents/contracts/active|archive/<slug>.json)",
+  "description": "仅 hardware target 需要；本机不提交；只能由 run_tool.py 子命令创建和修改。合同摘要存 .agents/local/contracts/<slug>.sha256（规范化 JSON 的 SHA-256）。",
+  "type": "object",
+  "required": [
+    "slug", "target", "target_kind", "created_at", "updated_at", "safety_sha256",
+    "identity_level", "identity_hold", "revoked", "archived", "irreversible_grants"
+  ],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "slug": {"type": "string", "minLength": 1},
+    "target": {"type": "string", "minLength": 1},
+    "target_kind": {"const": "hardware"},
+    "created_at": {"type": "string"},
+    "updated_at": {"type": "string"},
+    "approval_words": {"type": "string", "description": "用户口头授权原话摘要（脱敏，不含本机路径）"},
+    "authorization_scope": {"type": "object", "description": "安全包络授权范围副本"},
+    "safety_sha256": {
+      "type": "string", "pattern": "^[0-9a-f]{64}$",
+      "description": "plan.md embstack-safety 规范化 JSON 的 SHA-256；irreversible_grants 不进 safety，不影响该哈希"
+    },
+    "plan": {
+      "type": "object",
+      "properties": {
+        "slug": {"type": "string"},
+        "path": {"type": "string", "description": "相对路径 .agents/plans/<slug>/plan.md"},
+        "plan_sha256": {"type": ["string", "null"]}
+      }
+    },
+    "probe_sn": {
+      "type": ["string", "null"],
+      "description": "探针/链路标识（调试探针 SN、USB/adb 序列号、串口 VID:PID、网络目标主机等）；用户确认只接一个且无稳定标识时为 null"
+    },
+    "probe_confirmed": {"type": "boolean"},
+    "probe_sn_source": {"enum": ["user_sn", "single_confirmed", null]},
+    "probe_confirmed_at": {"type": ["string", "null"]},
+    "target_uid": {"type": ["string", "null"]},
+    "identity_level": {"enum": ["unbound", "bound", "probe-only"]},
+    "identity_reason": {"type": ["string", "null"],
+                        "description": "probe-only 降级原因：uid_unavailable | weak_uid 等"},
+    "identity_updated_at": {"type": ["string", "null"]},
+    "identity_evidence": {"type": ["object", "null"],
+                          "description": "最近一次 read_uid 的连接证据（idcode/chip/bootloader 等）"},
+    "identity_hold": {"type": "boolean", "description": "身份异常暂停标记；为 true 时只放行只读、read_uid 与 safe_stop"},
+    "identity_hold_reason": {"type": ["string", "null"]},
+    "identity_hold_at": {"type": ["string", "null"]},
+    "uid_checked_session": {"type": ["string", "null"],
+                            "description": "哪个会话已复读过身份；--set-bench 会清掉"},
+    "bench": {
+      "type": ["object", "null"],
+      "description": "台架状态（用户口头认定）",
+      "required": ["power", "actuators"],
+      "properties": {
+        "power": {"enum": ["off", "on"], "description": "功率级是否上电"},
+        "actuators": {"enum": ["off", "on"], "description": "执行器是否断电"},
+        "note": {"type": ["string", "null"]},
+        "updated_at": {"type": "string"},
+        "confirmed_by": {"type": "string"}
+      }
+    },
+    "revoked": {"type": "boolean"},
+    "revoked_at": {"type": ["string", "null"]},
+    "revoked_reason": {"type": ["string", "null"]},
+    "archived": {"type": "boolean"},
+    "archived_at": {"type": ["string", "null"]},
+    "archive_reason": {"type": ["string", "null"]},
+    "irreversible_grants": {
+      "type": "array",
+      "description": "单次不可逆授权记录：不属于 safety、不参与 safety 哈希；执行开始即消费，只能用一次",
+      "items": {
+        "type": "object",
+        "required": ["action_id", "params", "params_hash", "user_words", "authorized_at",
+                     "script_sha256", "consumed"],
+        "properties": {
+          "grant_id": {"type": "string"},
+          "action_id": {"type": "string"},
+          "irreversible_kind": {"enum": ["otp", "fuse", "read_protection", "bootloader_no_recovery"]},
+          "params": {"type": "object", "description": "补 schema 默认值后的精确参数值"},
+          "params_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "user_words": {"type": "string"},
+          "authorized_at": {"type": "string"},
+          "script_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$",
+                            "description": "授权时动作脚本的 sha256；脚本变化后该授权作废"},
+          "consumed": {"type": "boolean"},
+          "consumed_at": {"type": ["string", "null"]},
+          "consumed_by_session": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "low_hazard_log": {
+      "type": "array",
+      "description": "低危动作新增/修改日志（不影响授权有效性）",
+      "items": {
+        "type": "object",
+        "required": ["at", "action_id", "sha256"],
+        "properties": {
+          "at": {"type": "string"},
+          "action_id": {"type": "string"},
+          "script": {"type": "string"},
+          "sha256": {"type": "string"},
+          "event": {"enum": ["register", "update"]},
+          "source": {"type": "string"},
+          "session": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "mcp_log": {"type": "array", "description": "mcp_readonly 白名单增删记录"},
+    "history": {
+      "type": "array",
+      "items": {"type": "object", "required": ["at", "op"],
+                "properties": {"at": {"type": "string"}, "op": {"type": "string"}}}
+    }
+  },
+  "additionalProperties": true
+}

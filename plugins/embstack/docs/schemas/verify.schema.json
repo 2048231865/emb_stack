@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "embstack/verify.schema.json",
+  "title": "embstack verify.json (.agents/skills/verify-<target>/verify.json)",
+  "description": "verify-<target> 的动作登记与安全包络镜像。safety 必须与 plan.md 的 embstack-safety 规范化 JSON 一致（hardware target）。",
+  "type": "object",
+  "required": ["schema_version", "target", "target_kind", "actions"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "target": {"type": "string", "minLength": 1},
+    "target_kind": {"enum": ["hardware", "software"]},
+    "tool_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$",
+      "description": "verify-<target>/scripts/run_tool.py 文件原始字节的 SHA-256（与 guard 一致）"
+    },
+    "lock_ttl_seconds": {"type": "integer", "minimum": 1, "default": 1800,
+                         "description": "探针锁 TTL，默认 30 分钟"},
+    "protocol_sha256": {
+      "description": "协议文件路径与哈希；独立字段，不参与 safety 哈希；不一致只警告并记录",
+      "oneOf": [
+        {"type": "array", "items": {"type": "object", "required": ["path", "sha256"],
+          "properties": {"path": {"type": "string"}, "sha256": {"type": "string"}}}},
+        {"type": "object", "additionalProperties": {"type": "string"}}
+      ]
+    },
+    "read_uid_evidence": {
+      "type": "array", "items": {"type": "string"},
+      "description": "read_uid 必须有的连接证据字段（默认 idcode/chip/chip_model/bootloader 任一）"
+    },
+    "probe_enum": {
+      "type": "object",
+      "required": ["script"],
+      "properties": {
+        "script": {"type": "string", "description": "相对 verify 目录的枚举脚本；输出 JSON 探针 SN 列表（strings 或 {sn} 对象）"},
+        "args": {"type": "array", "items": {"type": "string"}},
+        "interpreter": {"type": "string"},
+        "sha256": {"type": "string"},
+        "timeout": {"type": "number"}
+      }
+    },
+    "supports_probe_sn": {"type": "boolean", "default": true,
+                          "description": "工具是否支持指定探针 SN；false 时运行前必须枚举且只接一个探针"},
+    "safety": {"$ref": "#/$defs/safety"},
+    "actions": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/action"}
+    },
+    "mcp_readonly": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["tool"],
+        "properties": {
+          "tool": {"type": "string"},
+          "why": {"type": "string"},
+          "confirmed_by": {"type": "string"}
+        }
+      }
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "t_marker": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "value": {},
+        "status": {"enum": ["T", "confirmed"]},
+        "source": {"type": "string"},
+        "blocks": {"type": "array", "items": {"type": "string"}},
+        "id": {"type": "string"}
+      }
+    },
+    "safety": {
+      "type": "object",
+      "description": "安全包络（plan.md embstack-safety 的镜像）；software target 可为空对象 {}。",
+      "properties": {
+        "target": {
+          "type": "object",
+          "properties": {
+            "block_device": {"type": ["string", "null"],
+                             "description": "目标块设备路径（如 /dev/sdb、\\\\.\\PhysicalDrive2）；无则 null"},
+            "uid_quality": {"enum": ["unique", "weak"],
+                            "description": "hardware 必填；weak 时读到的 UID 不能唯一标识板子，按降级规则处理"}
+          }
+        },
+        "limits": {
+          "type": "object",
+          "description": "{action_id: {param: {min?, max?, enum?}}}；不允许留 T",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "min": {"type": "number"},
+                "max": {"type": "number"},
+                "enum": {"type": "array"}
+              }
+            }
+          }
+        },
+        "high_risk_whitelist": {
+          "type": "array", "items": {"type": "string"},
+          "description": "高危动作 action_id 白名单；不允许留 T"
+        },
+        "forbidden": {
+          "type": "array",
+          "description": "禁做项；字符串按 action_id/name 匹配，对象可含 action_id/param/value/reason",
+          "items": {
+            "oneOf": [
+              {"type": "string"},
+              {"type": "object", "required": ["action_id"],
+               "properties": {"action_id": {"type": "string"}, "param": {"type": "string"},
+                              "value": {}, "reason": {"type": "string"}}}
+            ]
+          }
+        },
+        "authorization_scope": {
+          "type": "object",
+          "properties": {
+            "actions": {"type": "array", "items": {"type": "string"}},
+            "irreversible": {
+              "type": "array",
+              "description": "方案阶段预授权的不可逆动作：action_id + 精确参数值 + 原因；params 不允许留 T",
+              "items": {
+                "type": "object",
+                "required": ["action_id", "params"],
+                "properties": {
+                  "action_id": {"type": "string"},
+                  "params": {"type": "object"},
+                  "reason": {"type": "string"}
+                }
+              }
+            },
+            "description": {"type": "string"}
+          }
+        },
+        "safe_stop": {
+          "oneOf": [
+            {"type": "string", "minLength": 1},
+            {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+          ],
+          "description": "安全停机动作 action_id；hardware 必填，不允许留 T"
+        },
+        "T": {
+          "type": "object",
+          "description": "待实测/待确认项：id -> {value, status, source, blocks}；安全限值/高危白名单/safe_stop/uid_quality/预授权不可逆参数不允许留 T",
+          "additionalProperties": {"$ref": "#/$defs/t_marker"}
+        }
+      },
+      "additionalProperties": true
+    },
+    "action": {
+      "type": "object",
+      "required": ["script", "sha256", "hazard", "touches", "effects"],
+      "properties": {
+        "name": {"type": "string"},
+        "script": {"type": "string", "description": "相对 verify 目录（低危动作必须在 scripts/ 内）"},
+        "interpreter": {"type": "string"},
+        "args": {"type": "array", "items": {"type": "string"}},
+        "sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$",
+                   "description": "脚本文件原始字节 SHA-256"},
+        "hazard": {"enum": ["none", "high"]},
+        "touches": {"enum": ["none", "probe", "target"]},
+        "effects": {
+          "type": "array",
+          "items": {"enum": ["read", "attach", "write", "erase", "reset", "halt",
+                             "flash", "program", "actuate"]},
+          "description": "hazard=none 时只能是 read；含 attach/write/erase/reset/halt/flash/program/actuate 必须 hazard=high"
+        },
+        "irreversible": {"type": "boolean", "default": false},
+        "irreversible_kind": {"enum": ["otp", "fuse", "read_protection", "bootloader_no_recovery"]},
+        "is_safe_stop": {"type": "boolean", "description": "安全停机动作（通常由 safety.safe_stop 引用）"},
+        "supports_probe_sn": {"type": "boolean"},
+        "timeout": {"type": "number", "minimum": 1, "default": 300},
+        "params": {"$ref": "#/$defs/params_schema"},
+        "depends_on": {"type": "array", "items": {"type": "string"},
+                       "description": "依赖的 T id；未确认 T 依赖未确认 T 的动作在运行时被拒绝"},
+        "protection_check": {
+          "description": "动作前后检查；触发即调用 safe_stop（software 停止本机动作并记录）",
+          "oneOf": [
+            {"$ref": "#/$defs/protection_check"},
+            {"type": "array", "items": {"$ref": "#/$defs/protection_check"}}
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "params_schema": {
+      "type": "object",
+      "description": "参数 JSON Schema 子集：type=object，properties（含 default）、required、additionalProperties、enum、minimum、maximum、minLength、maxLength",
+      "properties": {
+        "type": {"const": "object"},
+        "properties": {"type": "object"},
+        "required": {"type": "array", "items": {"type": "string"}},
+        "additionalProperties": {"type": "boolean", "default": false}
+      }
+    },
+    "protection_check": {
+      "type": "object",
+      "description": "运行 command（或 script）；默认非零退出即触发；可加 stdout 匹配/JSON 字段条件",
+      "properties": {
+        "command": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+        "script": {"type": "string"},
+        "args": {"type": "array", "items": {"type": "string"}},
+        "phases": {"type": "array", "items": {"enum": ["before", "after"]}},
+        "timeout": {"type": "number", "default": 30},
+        "trigger_exit_codes": {"type": "array", "items": {"type": "integer"}},
+        "trigger_if_stdout_contains": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+        "trigger_if_stdout_matches": {"type": "string"},
+        "trigger_if_json": {"type": "object", "properties": {"field": {"type": "string"}, "equals": {}}}
+      }
+    }
+  }
+}

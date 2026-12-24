@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "embstack/state.schema.json",
+  "title": "embstack state.json (.agents/plans/<slug>/state.json)",
+  "description": "方案最小状态，规范化 JSON。只在门禁点提交；执行期进度写 .agents/local/<slug>.json。",
+  "type": "object",
+  "required": ["slug", "target", "target_kind", "status", "updated_at"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "slug": {"type": "string", "minLength": 1},
+    "target": {"type": "string", "minLength": 1, "description": "验证目标名，对应 verify-<target>"},
+    "target_kind": {"enum": ["hardware", "software"]},
+    "mode": {"type": "string", "description": "assisted | wish（设计模式）"},
+    "size": {"type": "string", "description": "small | large（任务规模）"},
+    "status": {
+      "enum": ["drafting", "awaiting-user", "approved", "executing",
+               "acceptance-pending", "accepted", "abandoned"]
+    },
+    "current_topic": {"type": ["string", "null"]},
+    "next_step": {"type": ["string", "null"]},
+    "approved_at": {"type": ["string", "null"], "description": "ISO8601 UTC"},
+    "approval_words": {"type": ["string", "null"], "description": "用户授权原话摘要（脱敏，不含本机路径）"},
+    "plan_sha256": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "plan.md UTF-8 无 BOM、换行归一 LF 后的 SHA-256"
+    },
+    "auth_ref": {
+      "type": ["string", "null"],
+      "description": "相对路径，如 .agents/contracts/active/<slug>.json；不含绝对路径；software target 为空"
+    },
+    "updated_at": {"type": "string", "description": "ISO8601 UTC"}
+  },
+  "additionalProperties": true
+}
