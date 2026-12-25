@@ -31,7 +31,7 @@ def plan_text(safety, *, unresolved="无", hard_gate_lines=None, target_kind="ha
         "## 3. 方案\n略\n\n"
         "## 4. 验收标准\n" + "\n".join(hg) + "\n\n"
         "## 5. 验证计划\n略\n\n"
-        "## 6. 评审结论摘要\n略\n\n"
+        "## 6. 方案比较与自检\n略\n\n"
         "## 7. 未决问题\n" + unresolved + "\n\n"
         "## 8. 已否决的选项及理由\n- 方案 B：太复杂\n" + extra
     )

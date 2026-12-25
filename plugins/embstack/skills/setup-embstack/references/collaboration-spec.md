@@ -19,7 +19,7 @@
 - **回复语言跟随用户**：用户用哪种语言提问，就用哪种语言回复；英文技能正文不得把输出带成英文。中文用户全程中文。
 - **中文说人话**：少用书面腔和生造缩写；必须用专业术语时，第一次出现给出大白话对照，例如“回读校验（把写进去的内容再读出来核对一遍）”。
 - **术语对照表**：按项目需要补充；默认至少保留：`verify-<target>`（该目标的验证技能）、`run_tool`（登记动作的统一执行入口）、安全包络（方案里规定数值限值、高危动作与禁做项的约束集合）、授权合同（一次性口头授权的本地记录）、链路标识（连到目标板的那条链路的稳定标识：调试探针序列号、适配器序列号或 VID:PID、串口名、网络主机地址等；没有稳定标识时由用户确认“只接了一个”）。
-- **提问格式**：需要用户决定时，直接在对话里给“编号问题清单”，每条包含：背景一句、可选项、推荐项、推荐理由；推荐项写在最前面。用户不喜欢为了做决策去读 `.md` 文档，方案讨论、建议、确认和提问都口头给出。
+- **提问格式**：需要用户决定时，直接在对话正文给“编号问题清单”，每条包含：背景一句、可选项、推荐项、推荐理由；推荐项写在最前面。默认不用 `AskUserQuestion` 弹窗，只有用户明确要求时才用。用户不喜欢为了做决策去读 `.md` 文档，方案讨论、建议、确认和提问都口头给出。
 - **不用裸序号**：正文里不要用“1. 2. 3.”这种没有上下文的裸序号指代步骤；必须引用时写明是什么的序号（如“问题 2”）。
 - **草稿先给用户看**：让用户确认任何草稿之前，先把完整草稿写到项目根下 `.agents/local/drafts/<主题>.md`（如 `setup/` 下的规则全文与完整 diff、`verify-<target>/stage1.md`、维护时的 safety 变更说明），在对话里给出绝对路径、改动摘要和需要重点看的部分，再问确认；不允许只凭“按上面的草稿/模板确认”让用户拍板。内容很短（几行）时可以直接贴在对话里，同时仍写入草稿文件。完整 diff 必须完整展示（贴出或写入草稿文件并给路径），不得只给摘要。草稿目录 `.agents/local/drafts/` 跨技能、跨阶段可写（setup、create/maintain-verification-skill、embedded-mode、design-* 需要确认草稿时都能写），不受方案阶段可写清单限制；写前确保 `.agents/.gitignore` 有 `/local/`（不在 git 仓库时直接写当前目录）。草稿确认后保留，不立即删除。
 - **降级、weak、link-only 的定义**：
@@ -46,7 +46,6 @@
 # budget: {{budget_label}} ({{budget_effort}})
 实施子代理: {{implementer_model}} / effort={{implementer_effort}}
 调研子代理: {{research_model}} / effort={{research_effort}}
-评审子代理: {{reviewer_model}} / effort={{reviewer_effort}}
 方案与判断: {{judgment_model}} / effort={{judgment_effort}}
 ```
 
@@ -59,8 +58,8 @@
 
 **默认允许新建和修改（不用再问）**：
 
-- `.agents/plans/<slug>/`：`plan.md`、`state.json`、`drafts/`、`research/`、`review.md`、`preview/`、`changes.md`
-- 辅助文件：`.agents/.gitignore`；`.agents/local/` 下的 `sessions/<session_id>.json`、`<slug>.json`、`build/`（设计期临时构建）
+- `.agents/plans/<slug>/`：`plan.md`、`state.json`、`drafts/`、`research/`、`preview/`、`changes.md`
+- 辅助文件：`.agents/.gitignore`；`.agents/local/` 下的 `sessions/<session_id>.json`、`<slug>.json`、`<slug>/prototype/`（设计期一次性原型，按方案隔离）、`build/`（设计期临时构建）
 - `.agents/local/drafts/`：给用户确认的草稿（见第 1 节“草稿先给用户看”）。这是跨技能、跨阶段的固定辅助目录（setup、create/maintain-verification-skill、embedded-mode、design-* 都可以写），不可删除
 - `.agents/local/` 下的合同摘要、动作锁（原探针锁）只由 `run_tool` 写，AI 不直接写
 - 用户追加的路径（默认为空；对全局所有项目生效）：
@@ -72,7 +71,7 @@
 
 - 首轮问题得到用户答复后，立即建 `plan.md`（先写目标、已确认决定、未决问题）和 `state.json`（`drafting`），不等草案成形；
 - 用户每拍板或否决一项，当轮写入；`plan.md` 带“未决问题”和“已否决的选项及理由”两节，批准时“未决问题”必须为空；
-- 调研子代理返回、一轮评审结束、一个议题定稿后，先写文件再进入下一步；
+- 调研子代理返回、一个议题定稿后，先写文件再进入下一步；
 - 向用户做方案汇报之前，文件必须已是最新。
 
 **压缩后恢复**：上下文压缩后先重读当前 `plan.md`、`state.json` 和正在用的技能文件，再继续。
@@ -119,7 +118,7 @@
 
 - 先问预算：`large`（最高一档 effort）、`medium`（降一档）、`small`（降两档），默认 `large`。
 - 检测本会话实际可用的模型（子代理工具 schema 允许的值，或用户明确给出的中转站名称）；检测不到就请用户粘贴可用的模型名，不写未确认的值。
-- 每个角色给默认推荐并允许逐项改：实施子代理、调研子代理、评审子代理、方案与判断。`inherit` 始终合法。
+- 每个角色给默认推荐并允许逐项改：实施子代理、调研子代理、方案与判断。`inherit` 始终合法。
 - effort 只写工具 schema 支持的值，例如 `xhigh` / `high` / `medium` / `low`；schema 不支持 effort 就不写。
 - 中转站映射：提醒用户如果中转站模型名与上游不同，填入本机实际可用的名称。
 

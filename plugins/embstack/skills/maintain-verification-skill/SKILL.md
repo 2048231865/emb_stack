@@ -43,7 +43,7 @@ disable-model-invocation: true
 
    - 一致：只核对结构与必填项（`high_risk_whitelist`、`limits`、`forbidden`、`authorization_scope`（预授权不可逆在 `authorization_scope.irreversible`）、`safe_stop`、`target.block_device`、`target.uid_quality`（`unique | weak | none`，`hardware` 缺 `uid_quality` 报告不合法）、`target.link_kind`（可选，`debug_probe | adapter | endpoint | none`）；`protocol_sha256` 不在 `safety` 内）。`uid_quality` 为 `unique/weak` 时 `verify.json.read_uid_evidence` 必须非空且按渠道写；为 `none` 时不要求也不允许登记 `read_uid`。
    - 不一致：报告差异，不覆盖。这是 safety 漂移：恢复后要重新生成合同并口头重新授权，由用户决定。
-   - 提出的 safety 变更或迁移差异先按草稿规则写进 `.agents/local/drafts/verify-<target>/maintain-<主题>.md`，把绝对路径、差异摘要和重点给用户看，再按 re-plan/批准流程处理（safety 变更回设计评审并重新批准，不自行改 `plan.md` 或 `verify.json.safety`）；草稿确认后保留。
+   - 提出的 safety 变更或迁移差异先按草稿规则写进 `.agents/local/drafts/verify-<target>/maintain-<主题>.md`，把绝对路径、差异摘要和重点给用户看，再按 re-plan/批准流程处理（safety 变更回设计自检并重新批准，不自行改 `plan.md` 或 `verify.json.safety`）；草稿确认后保留。
 
    白名单与 `actions` 的差集三类分开报告：白名单有但 `actions` 没有（缺口，补登记）；`actions` 里有、不在白名单、也非 `irreversible` 的高危动作（漂移，报告）；未预授权 `irreversible` 动作（合法差集，保留）。按 `touches` + `effects` 复核每个动作的 `hazard`，复核 `link_mode` 取值、`safe_stop` 是否显式写了 `link_mode`、与 `probe_enum` 的一致性，违规的逐项报告。`hardware` 在 `uid_quality` 为 `unique/weak` 时必须有可用的 `read_uid`，带执行器时必须有 `safe_stop`；`mcp_readonly` 只能列不 attach/halt/reset 的只读工具，增删记入合同低危变更日志（`software` 记 `.agents/local/<slug>.json`）并在汇报时告知用户。
 

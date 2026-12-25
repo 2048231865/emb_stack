@@ -47,7 +47,7 @@
 - 高危/低危分类强制按 `touches` + `effects`：只有不改 target/probe 状态、`effects` 仅为 `read` 的才能 `hazard: none`；含 attach/write/erase/reset/halt/flash/program/actuate 的必须 `hazard: high` 且在白名单（常规烧录/擦除/写入/复位动作和 `uid_quality≠none` 时的 `read_uid` 在批准时预先登记进白名单；低危新增仅限只读类动作；`irreversible` 动作的单次授权例外见下）。`software` target 不做白名单/合同强制，仅保留 schema 校验（本机命令默认 `hazard: none`、`touches: none`）。
 - 三条变更路径：
   - `verify.json` safety 意外漂移 → 从 `plan.md` 恢复并重新生成合同（口头重新授权）。
-  - 有意新增/修改高危动作或安全包络 → 更新 `plan.md` 安全包络 → 回设计评审 + 重新批准 → 新合同。唯一例外：执行中途才发现必须做的 `irreversible` 动作，可先登记进 `verify.json.actions`（标 `irreversible: true` 和合法 `irreversible_kind`），登记后仍不能执行；不改 `verify.json.safety` 和 `plan.md`，不触发 safety 哈希失效。
+  - 有意新增/修改高危动作或安全包络 → 更新 `plan.md` 安全包络 → 回设计自检 + 重新批准 → 新合同。唯一例外：执行中途才发现必须做的 `irreversible` 动作，可先登记进 `verify.json.actions`（标 `irreversible: true` 和合法 `irreversible_kind`），登记后仍不能执行；不改 `verify.json.safety` 和 `plan.md`，不触发 safety 哈希失效。
   - 低危动作新增/修改 → 只改 `verify.json` 的 `actions`，记入合同变更日志，合同继续有效，下次汇报时告知用户。
 - 授权失效语义：safety 哈希与合同不一致 → 整个合同失效，`run_tool` 拒绝除 `safe_stop` 外的所有动作；软件工作继续，按上面三条路径处理。
 - 低危动作登记约束：脚本必须放在 `verify-<target>/scripts/` 内，登记时记路径与 sha256，参数受 safety 限值约束。
@@ -92,7 +92,7 @@
 
 - 方案阶段已预授权的（`safety` 授权范围里按 `action_id` + 精确参数值列出）直接执行，不再单独问。
 - 未预授权的（用户拒绝在方案期预授权，或执行中途才发现）：
-  - 中途新发现的，先写脚本并登记进 `verify.json.actions`（`hazard: high` + 合法 `irreversible_kind`），登记后仍不能执行；没有合法 `irreversible_kind` 的动作不算不可逆，一律回设计评审。
+  - 中途新发现的，先写脚本并登记进 `verify.json.actions`（`hazard: high` + 合法 `irreversible_kind`），登记后仍不能执行；没有合法 `irreversible_kind` 的动作不算不可逆，一律回设计自检。
   - `run_tool` 发现动作不在预授权范围、也没有有效单次授权时，在动手前那一刻拒绝执行。AI 停下单独问用户：说清烧什么、为什么、不可逆后果是什么。
   - 用户明确同意后运行 `run_tool --authorize-irreversible`（带 `action_id` 和精确参数值）：`run_tool` 校验该 `action_id` 已登记、带合法 `irreversible_kind`，把这次授权写进合同 `irreversible_grants` 并重算合同摘要；记录含当时动作脚本的 sha256，脚本变了该授权作废、重新询问。它不属于 `safety`，不改 `verify.json.safety` 和 `plan.md`，不触发 safety 哈希失效。
   - 单次授权只对应这一个 `action_id` 和这一组精确参数值，用一次就失效；动作开始执行即标已消费，失败或超时后重试要重新询问；参数值或 `action_id` 不符一律拒绝。
@@ -116,7 +116,7 @@
 
 - 停下 → 写 `changes.md`。
 - 低风险实现细节：记录后继续（plan.md 冻结不动）。
-- 影响安全包络 / 验收标准 / 架构 / 接口：`state.json` 回到 `drafting` 或 `awaiting-user`（门禁点提交），旧合同 `--revoke` 标 revoked 并归档；回设计流程重新评审、重新批准；批准后生成新合同，再继续执行。提出的 safety 变更或迁移差异先完整写到项目根下 `.agents/local/drafts/` 并给绝对路径与摘要，再按 re-plan/批准流程处理。
+- 影响安全包络 / 验收标准 / 架构 / 接口：`state.json` 回到 `drafting` 或 `awaiting-user`（门禁点提交），旧合同 `--revoke` 标 revoked 并归档；回设计流程重新自检、重新批准；批准后生成新合同，再继续执行。提出的 safety 变更或迁移差异先完整写到项目根下 `.agents/local/drafts/` 并给绝对路径与摘要，再按 re-plan/批准流程处理。
 - 用户中途决定放弃 `approved`/`executing` 方案 → `abandoned`，`hardware` 合同 revoked 并归档。
 
 ## 验收

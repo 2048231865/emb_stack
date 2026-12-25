@@ -16,9 +16,9 @@ The scope is what the user names. Otherwise it is the branch diff from its merge
 
 ## Fan out
 
-Run Phase A steps 3 and 4 and Phase B of the **arena** skill, with three changes. Read the `评审子代理` line in place of `实施子代理`. Give each adversary its own copy of the tree, with the scope's uncommitted changes in it. In place of the arena task and rationale, give each adversary the scope, the intent, and this brief:
+Run Phase A steps 3 and 4 and Phase B of the **arena** skill, with three changes. Read the `方案与判断` line in place of `实施子代理`, and give each adversary a read-only brief (no writing, editing, or deleting files; `Bash` only for read-only commands; repros go in its own copy of the tree). Give each adversary its own copy of the tree, with the scope's uncommitted changes in it. In place of the arena task and rationale, give each adversary the scope, the intent, and this brief:
 
-> Break this change. Prove each finding with a run against the real code, such as a failing test, a repro script, or command output that shows the wrong behavior. For a design or plan, run a prototype or probe the current tree. Keep repros in your own copy of the tree. Do not touch a board, probe, or serial port. If only hardware can prove a finding, list it separately as unproven, with the check that would prove it. Report each finding with a title, the exact command, the output it printed, and the output the intent requires. Leave out anything you did not run. That covers style, naming, structure, and risks that need a future change to matter. No findings is a valid result.
+> Break this change. Prove each finding with a run against the real code, such as a failing test, a repro script, or command output that shows the wrong behavior. Keep repros in your own copy of the tree. Do not touch a board, probe, or serial port. If only hardware can prove a finding, list it separately as unproven, with the check that would prove it. Report each finding with a title, the exact command, the output it printed, and the output the intent requires. Leave out anything you did not run. That covers style, naming, structure, and risks that need a future change to matter. No findings is a valid result.
 
 ## Verify
 

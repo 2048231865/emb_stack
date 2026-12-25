@@ -14,7 +14,7 @@ disable-model-invocation: true
 
 ## 先弄清用户要什么
 
-从消息和上下文推断需求。用户说了具体场景（"哪个技能来评审方案？"）就直接进对应小节。仍然不清楚时问一个选择题，只答用户选的那一节：
+从消息和上下文推断需求。用户说了具体场景（"哪个技能来比较方案？"）就直接进对应小节。仍然不清楚时问一个选择题，只答用户选的那一节：
 
 - 第一次用，要装和配置
 - 要开始一个任务（设计 → 执行 → 验收）
@@ -41,7 +41,7 @@ disable-model-invocation: true
 
 安装本身不改任何东西，直到用户调用某个技能；只有 `/embstack:setup-embstack` 会从用户的话里触发，其他技能要么用户显式输入 `/embstack:<名>`，要么由主代理按路径 Read 后执行。
 
-成本担心时：说清 token 花在哪（子代理的调研、独立评审、实施与测试）。重跑 `/embstack:setup-embstack` 可以选更小的预算或更便宜的角色模型；角色设为继承父会话模型时跟着会话走。`/embstack:embedded-mode` 留给需要完整流程的任务。
+成本担心时：说清 token 花在哪（子代理的调研、原型实验、实施与测试）。重跑 `/embstack:setup-embstack` 可以选更小的预算或更便宜的角色模型；角色设为继承父会话模型时跟着会话走。`/embstack:embedded-mode` 留给需要完整流程的任务。
 
 ## 开始一个任务
 
@@ -75,7 +75,7 @@ disable-model-invocation: true
 | 跨函数边界前把类型和模块形状定下来 | [`/embstack:architect`](../architect/SKILL.md) |
 | 同一份 brief 多个尝试，合并出最好的 | [`/embstack:arena`](../arena/SKILL.md) |
 | 并行分片检查，或赛马式比较多个 worker | [`/embstack:swarm`](../swarm/SKILL.md) |
-| 让独立评审对改动挑刺、试图弄坏它 | [`/embstack:interrogate`](../interrogate/SKILL.md) |
+| 对代码改动做对抗式评审、试图弄坏它 | [`/embstack:interrogate`](../interrogate/SKILL.md) |
 | 有便宜的本地测试时，测试先行修 bug | [`/embstack:tdd`](../tdd/SKILL.md) |
 | 给 TypeScript 代码套规则 | [`/embstack:typescript-best-practices`](../typescript-best-practices/SKILL.md) |
 | 去掉文字里的 AI 腔 | [`/embstack:unslop`](../unslop/SKILL.md) |
@@ -118,7 +118,7 @@ Playbook 是 `/embstack:embedded-mode` 里的步骤清单，不是独立技能�
 
 `principle-*` 是一句话一条的原则技能，主要供主代理引用，用户很少直接调。用名字指方向即可，比如"用 prove it works，给我看真实输出"。
 
-方案阶段不走嵌入式闭环：`/embstack:design-assisted` 和 `/embstack:design-wish` 负责需求、调研、草案、独立评审、口头汇报与批准。
+方案阶段不走嵌入式闭环：`/embstack:design-assisted` 和 `/embstack:design-wish` 负责需求、调研、实证与方案比较、草案、自检、口头汇报与批准。
 
 ## 跑歪了怎么修
 

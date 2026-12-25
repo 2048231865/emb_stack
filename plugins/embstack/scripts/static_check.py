@@ -66,7 +66,7 @@ REQUIRED_PLUGIN_FILES = [
     "scripts/check_contract.py", "scripts/setup_rules.py", "scripts/resolve_plugin_root.py",
     "hooks/hooks.json", "hooks/guard.sh", "hooks/guard_debug_tools.py",
     "hooks/compact_reminder.py",
-    "agents/embedded-agent.md", "agents/design-reviewer.md",
+    "agents/embedded-agent.md",
     "references/design-common.md",
     "docs/harness/claude-code.md",
 ]
@@ -85,6 +85,7 @@ RESIDUAL_PATTERNS = [
     ("PR/pull request/gh/worktree/bugbot/automations",
      re.compile(r"\bPR\b|\bpull request\b|\bgh\b|\bworktree\b|\bbugbot\b|\bautomations\b", re.IGNORECASE)),
     ("poteto", re.compile(r"poteto")),
+    ("已删方案评审角色", re.compile(r"design-reviewer|评审子代理|评审结论摘要")),
     ("已删/改名技能名",
      re.compile(r"\b(no-comments|make-bot-ui|ketchup-video|poteto-mode|poteto-help|setup-pstack|"
                 r"poteto-agent|comment-sicko|opening-a-pr|babysit|autopilot-full|autopilot-stack|"

@@ -2,7 +2,7 @@
 
 **你负责找到接手点：读前面的记录，不重做。** 用于新会话或换人接手同一个任务。
 
-- 找前面的线索：本项目的 Claude Code 会话记录在 `~/.claude/projects/<slug>/<session>.jsonl`（最新直接放在该目录下的是当前会话；子代理记录在同名子目录下），项目的 `.agents/plans/<slug>/`（plan.md、state.json、changes.md、review.md）和 `.agents/local/<slug>.json`（执行期进度）。只读当前工作区这一份，不跨工作区扫别人的会话。长记录交子代理解析，主线程只留时间线。
+- 找前面的线索：本项目的 Claude Code 会话记录在 `~/.claude/projects/<slug>/<session>.jsonl`（最新直接放在该目录下的是当前会话；子代理记录在同名子目录下），项目的 `.agents/plans/<slug>/`（plan.md、state.json、changes.md）和 `.agents/local/<slug>.json`（执行期进度）。只读当前工作区这一份，不跨工作区扫别人的会话。长记录交子代理解析，主线程只留时间线。
 - 重建运行状态：当前分支、已经提交了什么（`git log`、`git diff` 对基线）、`state.json` 的状态与 `next_step`、做过的决定。前面留下的记录是权威输入，别重新推导。
 - 对比已完成和待办，说出接手点；不重跑之前的复现，不重做已完成的工作。只有在怀疑记录不可信时才从头验，并说明为什么。
 - 把剩余工作交给对应 playbook，并确定结论类型：继续执行、交一份完成建议、确认或推翻前面的结论、对失败运行做复盘。接手流程到此为止，后续归对应 playbook。

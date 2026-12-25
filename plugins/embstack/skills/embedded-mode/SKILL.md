@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 ## 启动检查（每次都做，先于任何动作）
 
-1. 创建/维护 `.agents/.gitignore`（内容：`/contracts/`、`/evidence/`、`/local/`、`/plans/*/drafts/`、`/plans/*/research/`、`/plans/*/review.md`、`/plans/*/preview/`、`/plans/*/changes.md`），写本会话标记 `.agents/local/sessions/<session_id>.json`（JSON 字段固定为 `session_id`、`project_root`、`slug`、`updated_at`，键名不要改，压缩提醒 hook 和守卫按这些键读取；`session_id` 取环境变量 `CLAUDE_CODE_SESSION_ID`，拿不到写 `unknown` 并说明）。交接进来时 slug 已经给定，直接写进标记，不再问用户。
+1. 创建/维护 `.agents/.gitignore`（内容：`/contracts/`、`/evidence/`、`/local/`、`/plans/*/drafts/`、`/plans/*/research/`、`/plans/*/preview/`、`/plans/*/changes.md`），写本会话标记 `.agents/local/sessions/<session_id>.json`（JSON 字段固定为 `session_id`、`project_root`、`slug`、`updated_at`，键名不要改，压缩提醒 hook 和守卫按这些键读取；`session_id` 取环境变量 `CLAUDE_CODE_SESSION_ID`，拿不到写 `unknown` 并说明）。交接进来时 slug 已经给定，直接写进标记，不再问用户。
 2. 枚举 `.agents/plans/*/state.json`，按状态路由：
    - `approved` / `executing` 且 `plan.md` 哈希与 `plan_sha256` 匹配 → 进入执行（`approved` 先写 `state.json` 为 `executing` 并提交，这是门禁点）。
    - `approved` / `executing` 但哈希不匹配 → 停下，请用户重新批准或回滚；这一条优先于 safety 哈希检查。
@@ -36,7 +36,7 @@ disable-model-invocation: true
 
 - 每次派的实施子代理都是全新的独立子代理，不续用旧子代理的上下文；除非任务需要它手里的事实且成本高（如仍在跑的进程），才续用。brief 第一行写 `Read <本技能目录绝对路径>/worker.md before anything else.`，再写目标、范围、验收标准、相关文件路径和本条目的绝对路径，不要把整份 SKILL.md 当 brief。
 - 实施子代理用 `subagent_type: "embstack:embedded-agent"`（frontmatter `model: inherit`），不读整份 SKILL.md。
-- 方案评审子代理用 `embstack:design-reviewer`（只读）；探索/调研子代理按 rules 文件的角色选模型。
+- 只读评审用的子代理（`arena`/`interrogate` 用）用 `general-purpose` 加只读 brief，模型按 rules 文件的“方案与判断”角色；探索/调研子代理按 rules 文件的角色选模型。
 - 每次派子代理时向用户简单回报它的 model 和 effort。
 - 并行：没有写冲突的任务可并行派多个；有共享文件或共享板子的任务串行。板级动作受 `run_tool.py` 的 target 动作锁保护，同一 target 同一时刻只跑一个板级动作。
 

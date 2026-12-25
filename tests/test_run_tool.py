@@ -208,7 +208,7 @@ class RunToolBase(unittest.TestCase):
             "# 方案\n\n## 1. 目标与范围\ntarget_kind: hardware\n\n"
             "## 2. 安全包络与高危动作\n" + block + "\n\n"
             "## 3. 方案\n略\n\n## 4. 验收标准\n- 启动日志 [硬门禁] 出处：src/main.c:1\n\n"
-            "## 5. 验证计划\n略\n\n## 6. 评审结论摘要\n略\n\n"
+            "## 5. 验证计划\n略\n\n## 6. 方案比较与自检\n略\n\n"
             "## 7. 未决问题\n无\n\n## 8. 已否决的选项及理由\n- 无\n"
         )
 

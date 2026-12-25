@@ -51,7 +51,7 @@ disable-model-invocation: true
 3. **features 卡片。** 从用户视角列出本目标的功能卡片草稿（已有的保留并补缺，缺的标“需新增卡片”），并把它和 `plan.md` 的验收标准逐条映射：每条验收标准注明对应的卡片 ID。卡片四段式见 [`references/feature-map-example/`](references/feature-map-example/)：`Sub-features`、`How to get to it (user POV)`、`Driving it with <harness>`、`Gotchas`。对齐 `plan.md` 验证计划里写的卡片 ID。
 
 4. **动作登记与差集。**
-   - 列出每个动作的 `action_id`、脚本、`hazard`、`touches`、`effects`、`link_mode`、是否 `irreversible` 及 `irreversible_kind`。分类强制按 `touches` + `effects`：不改变 target/probe 状态且 `effects` 只有 `read` 才能 `hazard: none`；含 `attach`/`write`/`erase`/`reset`/`halt`/`flash`/`program`/`actuate` 的必须 `hazard: high` 且进白名单。`irreversible: true` 必须带合法 `irreversible_kind`（`otp`、`fuse`、`read_protection`、`bootloader_no_recovery`），没有就不算不可逆，按普通高危动作处理或回设计评审。
+   - 列出每个动作的 `action_id`、脚本、`hazard`、`touches`、`effects`、`link_mode`、是否 `irreversible` 及 `irreversible_kind`。分类强制按 `touches` + `effects`：不改变 target/probe 状态且 `effects` 只有 `read` 才能 `hazard: none`；含 `attach`/`write`/`erase`/`reset`/`halt`/`flash`/`program`/`actuate` 的必须 `hazard: high` 且进白名单。`irreversible: true` 必须带合法 `irreversible_kind`（`otp`、`fuse`、`read_protection`、`bootloader_no_recovery`），没有就不算不可逆，按普通高危动作处理或回设计自检。
    - `link_mode: probe | direct`：`probe` 走可枚举的调试探针链路，`direct` 不做探针枚举、直接把合同里的链路标识传给脚本（CAN FD、串口、OTA、网络链路）。普通动作可省略：`verify.json` 顶层有 `probe_enum` 时默认 `probe`，否则 `direct`。`safe_stop` 必须显式写 `link_mode`（走 CAN 等非探针链路写 `direct`）。`probe_enum` 只在调试探针类链路上可选生成；`supports_probe_sn`（`verify.json` 顶层或动作级，动作可覆盖）说明工具是否支持指定链路标识。
    - 标准动作（仅 `hardware`）：`target.uid_quality` 为 `unique` 或 `weak` 时必须生成/校验 `read_uid`（读板子 UID 并输出结构化结果与连接证据，渠道按阶段一确认的板子能力），并预先登记进白名单；为 `none` 时不生成 `read_uid`，登记它会被静态校验报错。带执行器（电机/PWM/功率级/高压）的 target 必须有 `safe_stop`（PWM 0、关输出、关栅极驱动或复位到输出安全态），按 `safety.safe_stop` 的 `action_id` 登记并显式写 `link_mode`，不能是 halt 或复位；没有执行器的 target 不需要 `safe_stop`。
    - 报告白名单与 `actions` 的差集，三类分开写：白名单里有但 `actions` 没有的动作（缺口，必须补）；`actions` 里有、不在白名单、也不是 `irreversible` 的高危动作（漂移，停下报告）；未预授权或未进白名单的 `irreversible` 动作（合法差集，单独列出，不删除不修改）。低危新增动作记入变更日志，见下。
@@ -100,7 +100,7 @@ disable-model-invocation: true
   - UID 读取只在功率级/执行器断电、逻辑上电、不 halt/不复位目标时做；halt 不能当安全停机。
 - **features 卡片**：`features/README.md` 加每功能一文件（先做最前面的 3-5 个，从路由、命令、菜单、验收标准里找）。四个 H2 固定为 `Sub-features`、`How to get to it (user POV)`、`Driving it with <harness>`、`Gotchas`。种子数据缺前置条件时，配方报告失败并把原因写进 `Gotchas`，不削弱配方。卡片是项目维护的验证真源。
 - **`.claude/skills/verify-<target>/SKILL.md`**：一个指针，frontmatter 写 `name: verify-<target>`、`description`，正文写“Read `<项目根>/.agents/skills/verify-<target>/SKILL.md` 并遵循；规范目录是它”。不复制正文，避免漂移。
-- **低危动作新增**：只改 `verify.json.actions`，记入合同低危变更日志（`software` 记 `.agents/local/<slug>.json`），下次汇报告知用户。有意新增/修改高危动作或安全包络，回设计评审重新批准；执行中途才发现的 `irreversible` 动作可登记进 `actions`（标 `irreversible: true` 与合法 `irreversible_kind`），未获单次授权前不能执行，不改 `verify.json.safety` 和 `plan.md`。
+- **低危动作新增**：只改 `verify.json.actions`，记入合同低危变更日志（`software` 记 `.agents/local/<slug>.json`），下次汇报告知用户。有意新增/修改高危动作或安全包络，回设计自检重新批准；执行中途才发现的 `irreversible` 动作可登记进 `actions`（标 `irreversible: true` 与合法 `irreversible_kind`），未获单次授权前不能执行，不改 `verify.json.safety` 和 `plan.md`。
 
 ### Golden smoke（无硬件 headless 自测）
 

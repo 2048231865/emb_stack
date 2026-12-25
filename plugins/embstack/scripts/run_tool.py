@@ -2415,7 +2415,7 @@ def hardware_gate_check(ctx: Ctx, slug, state, verify_dir: Path, verify: dict, t
     grant = None
     if action_is_irreversible(action):
         if action.get("irreversible_kind") not in IRREVERSIBLE_KINDS:
-            return RC_REJECT, "不可逆动作缺少合法 irreversible_kind，不算不可逆，必须回设计评审", None
+            return RC_REJECT, "不可逆动作缺少合法 irreversible_kind，不算不可逆，必须回设计自检", None
         pre = find_preauthorized_irreversible(safety, action_id, params, action.get("params"))
         if pre is not None:
             log_event(ctx.root, "irreversible_preauthorized", slug=slug, action_id=action_id, session=sid)
@@ -2435,7 +2435,7 @@ def hardware_gate_check(ctx: Ctx, slug, state, verify_dir: Path, verify: dict, t
             whitelist = safety.get("high_risk_whitelist")
             if not isinstance(whitelist, list) or action_id not in whitelist:
                 return (RC_REJECT,
-                        f"高危动作 {action_id} 未在安全包络白名单内：高危动作必须回设计评审并重新批准", None)
+                        f"高危动作 {action_id} 未在安全包络白名单内：高危动作必须回设计自检并重新批准", None)
 
     return None, None, {"contract": contract, "safety": safety, "link_id": link_id, "grant": grant}
 
@@ -3097,7 +3097,7 @@ def cmd_log_low_hazard(ctx: Ctx) -> int:
     if cerr:
         return reject(ctx, f"动作 {action_id} 分类非法：{cerr}", op="log-low-hazard", slug=slug)
     if action.get("hazard") != "none":
-        return reject(ctx, f"动作 {action_id} 不是低危动作（hazard != none）；高危动作必须回设计评审",
+        return reject(ctx, f"动作 {action_id} 不是低危动作（hazard != none）；高危动作必须回设计自检",
                       op="log-low-hazard", slug=slug)
     script, serr = resolve_action_script(verify_dir, action)
     if serr or script is None:

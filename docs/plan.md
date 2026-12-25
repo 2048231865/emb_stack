@@ -1,7 +1,7 @@
 # emb_stack 完整方案
 
-- 状态：v20，基于 v17 定稿，并入 G431-foc 实测反馈（草稿确认必须先给用户看、身份机制按目标能力声明）；已并入两轮独立评审（Sonnet，xhigh）意见。收敛后实施
-- 更新日期：2026-12-24
+- 状态：v21，基于 v20；方案阶段去掉独立评审子代理，改为“问清楚、查实证、做原型、比方案、主代理自检”；提问默认纯文本编号问题；版本号规则 `0.x.y`。收敛后实施
+- 更新日期：2026-12-25
 - 说明：本文件是方案讨论稿，供上下文压缩后恢复细节；用户拍板的决定已并入正文。
 
 ## 0. 目标与范围
@@ -31,8 +31,7 @@
   - `.claude-plugin/plugin.json`
   - `skills/`（59 个：改造保留 57 个 + 新增 `design-assisted`、`design-wish`）
   - `skills/setup-embstack/references/collaboration-spec.md`
-  - `agents/embedded-agent.md`（实施子代理）
-  - `agents/design-reviewer.md`（只读方案评审子代理：工具集不含 Write/Edit/NotebookEdit；只读检查 + 评审 brief；主代理前后做目录哈希比对复核未改动）
+  - `agents/embedded-agent.md`（实施子代理）。v21 删除 `agents/design-reviewer.md`。
   - `hooks/hooks.json`、`hooks/guard.sh`、`hooks/guard_debug_tools.py`、`hooks/compact_reminder.py`（压缩后提醒重读）
   - `scripts/`：`run_tool.py`、`log.py`、`check_diff_guard.py`、`check_contract.py`、`setup_rules.py`（setup 的差异、备份、写入、JSON 合并）、`resolve_plugin_root.py`
   - `references/design-common.md`
@@ -41,7 +40,7 @@
 ## 2. 技能改造
 
 ### 2.1 删除
-`no-comments`、`make-bot-ui`、`ketchup-video`；根目录旧 `plugin.json`、旧 `docs/guide/`、旧版 `docs/harness/claude-code.md`、`agents/comment-sicko.md`、`agents/poteto-agent.md`、被删技能目录、`poteto-mode/scripts/` 下 PR/worktree 相关脚本、`poteto-mode/references/bugbot-triage.md`、旧 `README.md`、`.in_use`。
+`no-comments`、`make-bot-ui`、`ketchup-video`、v21 删除的 `agents/design-reviewer.md`；根目录旧 `plugin.json`、旧 `docs/guide/`、旧版 `docs/harness/claude-code.md`、`agents/comment-sicko.md`、`agents/poteto-agent.md`、被删技能目录、`poteto-mode/scripts/` 下 PR/worktree 相关脚本、`poteto-mode/references/bugbot-triage.md`、旧 `README.md`、`.in_use`。
 
 ### 2.2 改名与实质改写
 - `poteto-mode` → `embedded-mode`：启动先枚举 `.agents/plans/*/state.json` 按状态路由：`approved`/`executing` 且 plan 哈希匹配 → 执行；`approved`/`executing` 但哈希不匹配 → 停下请用户重新批准或回滚；`acceptance-pending` → 进入验收流程（先校验 `plan_sha256`，不匹配则停下请用户处理；匹配则呈现已写好的 `acceptance.md`，再列出 slug/目标/批准时间让用户选通过/返工/放弃）；`drafting`/`awaiting-user` → 续做设计；`accepted`/`abandoned` → 忽略。没有可用方案 → 按用户点名模式读取对应设计 skill，没点名则按任务类型推断（固件/协议/架构/标定 → 辅助；上位机/工具软件 → 许愿）并在首轮一句话说明理由，用户可改判。扫描项目 `verify-*`；缺少对应 `verify-<target>` 时在执行阶段首个需登记动作前（`software` target 为首个 `run_tool` 动作前）调用 `create-verification-skill`；Git 规范项目优先、插件默认兜底；删除 pstack 的 PR/去睡觉等越门禁入口。见 3.2、3.6、4.7。
@@ -58,7 +57,7 @@
 - 保留 24 条 `principle-*`：只重写与嵌入式/Claude Code 冲突的条目，实施前生成重写清单核对；其余通用技能保留（含 `in-your-own-words`、`architect`）。
 - Playbook 22 → 18：删 opening-a-pr / babysit / shipping / autopilot-full / autopilot-stack；新增 `deliver-for-acceptance.md`；`multi-phase-plan` 改名 `plan-and-gate` 并改写为嵌入式闭环版；重写 runtime-forensics 第 3 步等。
 - 残留清理正则（静态校验器，带词边界）：`pstack-models`、`agent-transcripts`、`~/.cursor/projects`、`\.cursor`、`\bPR\b|\bpull request\b|\bgh\b|\bworktree\b|\bbugbot\b|\bautomations\b`、`poteto`、被删技能名、裸技能名；automate-me 的会话记录路径改为 `~/.claude/projects/<slug>/<session>.jsonl`。
-- `AskUserQuestion` 不可用（如 `-p` 模式）时回退为纯文本编号问题。
+- 提问方式（v21）：默认直接在对话正文输出编号问题清单，不主动调用 `AskUserQuestion` 弹窗；只有用户明确要求用弹窗时才用。弹窗不可用（如 `-p` 模式）自然走纯文本。写进协作规范模板、`design-common.md`、harness 文档与相关技能。
 
 ### 2.5 草稿先给用户看（硬规则）
 
@@ -89,6 +88,18 @@
 - `scripts/setup_rules.py`：新增 `apply` 子命令（`commit` 保留为别名，行为一致），帮助文本与文档改用 `apply`；`tests/test_setup_rules.py` 补 `apply`/`commit` 等价用例。
 - 测试：见第 8 节新增用例。
 
+### 2.7 v21 接口变更清单（实施时必须同步）
+
+- 删除 `agents/design-reviewer.md`；`static_check.py` 必查文件清单移除它；`~/.claude/rules/embstack.md` 模板去掉 `评审子代理` 角色行（只剩实施子代理、调研子代理、方案与判断）。
+- `references/design-common.md`：去掉“独立评审”整节、`review.md`、“评审结论摘要”；改为“摸底与决定点清单 → 实证与比较（事实出处 / 一次性原型 / 方案比较）→ 草案 → 自检 → 口头汇报 → 批准”；`.agents/.gitignore` 内容去掉 `/plans/*/review.md`；可写清单去掉 `review.md`、加 `.agents/local/<slug>/prototype/`；plan.md 栏目“评审结论摘要”换成“方案比较与自检”。
+- `design-assisted`、`design-wish` 的 SKILL.md：描述与差异去掉独立评审，写清自检与原型触发。
+- `embedded-mode`、`execution.md`、`plan-and-gate.md`、`feature.md`、`session-pickup.md`、`create-verification-skill`、`maintain-verification-skill`、`embedded-help`：把“回设计评审 / 重新评审”改成“回设计自检 / 重新自检”；`feature.md` 去掉“设计有争议找独立评审子代理”，改为有争议时用 `arena`（用户同意）或做原型；`session-pickup.md` 去掉 `review.md`。
+- `arena`、`interrogate`：评审者从 `embstack:design-reviewer` 改为 `general-purpose` 只读 brief（保留“只读、不改文件”要求），模型读 rules 的 `方案与判断` 行；`interrogate` 的评审对象仍是代码变更（diff），不评抽象方案。`show-me-your-work`、`automate-me`：去掉对 `design-reviewer` / `评审子代理` 角色行的引用与 `AskUserQuestion` 强制用法。
+- `setup-embstack` 与 `collaboration-spec.md`：提问格式改为默认纯文本编号问题、仅用户明确要求时用 `AskUserQuestion`；角色行去掉 `评审子代理`；可写清单去掉 `review.md`、加 `.agents/local/<slug>/prototype/`；去掉 `review.md` 落盘时机措辞。
+- `scripts/run_tool.py`：报错文案“必须回设计评审”改为“必须回设计自检”；`scripts/static_check.py`：移除 `design-reviewer` 必查项，并加反例检查（`design-reviewer`、`评审子代理`、`评审结论摘要`、`review.md` 不得再出现在插件正文/规则模板里，测试样例除外）。
+- `docs/harness/claude-code.md`：子代理表去掉 `design-reviewer`，只读评审写 `general-purpose` 只读 brief；`AskUserQuestion` 说明改为默认纯文本；角色行去掉 `评审子代理`；路径表去掉 `review.md`。
+- 版本号：`plugin.json` 与 `marketplace.json`（metadata 与 plugins[0] 两处）统一 `0.2.0`；规则写进 `docs/plan.md` 第 11 节与 `README.md` 维护说明：`0.x.y`，较大框架/流程/架构改动 x+1 且 y 置零，小更新 y+1，最前面大版本号只有用户能改；AI 在 `dev` 提交时按规则同步更新两处版本号。
+
 ## 3. 方案设计阶段
 
 ### 3.1 技能划分
@@ -98,24 +109,38 @@
 
 ### 3.2 共用流程（设计 skill 在批准并交接 embedded-mode 后结束）
 0. **启动（除先创建/维护 `.agents/.gitignore` 与 `.agents/local/sessions/<session_id>.json` 外只读）**：先创建/维护这两个文件，再写任何设计产物；当前若是 plan 权限模式，先请用户切换（该模式会拦住写文件，落盘规则执行不了）；读项目 AGENTS.md / CLAUDE.md / 既有规范 / 相关记忆；扫 `.agents/plans/`、`verify-<target>` 与 features 卡片；引用旧决策时一句话复述内容、日期、原因；不用裸序号。
-1. **首轮**：模式确认；大/小任务判断（判断不了就把“分阶段讨论还是直接给草案（我推荐 X，因为……）”并进首轮编号问题）；复述需求理解；编号问题清单（背景一句 + 选项 + 推荐 + 理由，直接在对话里给）。辅助大任务按需求组逐组确认；许愿给完整需求草案 + 拍板问题。用户答完前不起草架构。**用户答完本轮问题后立即落盘** `plan.md`（先写目标、已确认决定、未决问题）与 `state.json`（`drafting`），不等草案成形。
-2. **调研**：先在 `research/` 写自己的假设，再派浅调研子代理（网上 + 本地项目 / SDK / 文档 / 资料），每份产出 `research/<topic>.md`。调研强度按任务规模与用户要求分级：
+1. **首轮**：模式确认；大/小任务判断（判断不了就把“分阶段讨论还是直接给草案（我推荐 X，因为……）”并进首轮编号问题）；复述需求理解；编号问题清单（背景一句 + 选项 + 推荐 + 理由，直接在对话正文给；默认不用 `AskUserQuestion` 弹窗）。辅助大任务按需求组逐组确认；许愿给完整需求草案 + 拍板问题。用户答完前不起草架构。**用户答完本轮问题后立即落盘** `plan.md`（先写目标、已确认决定、未决问题）与 `state.json`（`drafting`），不等草案成形。
+2. **摸底与决定点清单**：先查后问——看项目规范、旧决策、SDK 源码、手册、已有代码；把方案要定的事整理成“决定点清单”，每个决定点标类型：`人拍板`（取舍、偏好、没出处的数值）、`查得到`（去查出处）、`实验判定`（做原型）、`比方案`（多个可行形状）、`T`（只能实测）。清单口头给用户看并写进 plan.md。问人是最后手段，只有偏好、不可逆操作、真实死路、意图不清才问。
+3. **调研**：先在 `research/` 写自己的假设，再派浅调研子代理（网上 + 本地项目 / SDK / 文档 / 资料），每份产出 `research/<topic>.md`。调研强度按任务规模与用户要求分级：
    - 小任务：默认 1 个浅调研子代理，可只查本地资料 + 少量网上资料；
    - 中等及以上任务：默认 2 个并行子代理（一个查网上、一个查本地项目/SDK/资料）；
    - 更重或 AI 自行升级到多于 2 个子代理时：先向用户报告数量/范围/成本，经用户确认再派；
    - 用户明确要求简单调研：用 1 个浅调研子代理；
    - 用户明确要求详细/深度调研：直接允许派 3 个及以上子代理（可顺带告知数量/范围），不再等确认。
    调研子代理模型/effort 按 rules 文件规则并向用户回报；技术选项和默认值必须在调研之后给出并注明依据。调研子代理返回后先写 `research/<topic>.md` 再进入下一步；用户每拍板或否决一项，当轮写入 `plan.md`（含“未决问题”和“已否决的选项及理由”）。
-3. **草案**：辅助大任务逐议题（调研 → topic 草案 → 独立评审 → 用户拍板 → 下一议题）；小任务直接草案。许愿模式 AI 定技术栈和架构，必要时内部按议题拆分；有界面先出静态 HTML 预览（先自己检查；查看方式：给文件路径 / 浏览器打开；无浏览器工具时如实说明）。
-4. **独立评审**：全新 `design-reviewer` 只读对等子代理，明确“是对等评审者不是盖章”；先挑战问题框架，再挑需求遗漏、约束冲突、不可行假设、接口协议漏洞、验收标准是否可测有出处、硬件事实是否核实、是否过度设计；主代理逐条回应（接受 / 部分接受 + 理由），有分歧要反驳。小任务至少 1 轮，大任务至少 2 轮真实讨论；终止条件：无未解决分歧且无新的实质问题；2 轮后仍有分歧则把双方观点写进汇报交用户裁决。只有同供应商模型可用时统一标注“同模型自查”；模型/effort 向用户回报；主代理在评审前后对 `.agents/plans/<slug>/`（含被忽略的 drafts/research/review）做哈希快照比对，复核评审子代理未改动文件（排除主代理自己在评审期间写过的文件）。每轮评审结束后先比对哈希，再落盘 `review.md`，然后进入下一步。
-5. **落盘**：持续落盘，不停到这一步才开始。写 `plan.md`、`state.json`（status=awaiting-user），向用户汇报前方案文件必须是最新的；小任务的 `review.md`、`preview/`、`changes.md` 按需创建，不为文件齐全增加负担。
-6. **口头汇报**：第一次完整汇报前先 Read `in-your-own-words/SKILL.md` 并执行，复述用户目标和需求，再口头汇报。口头汇报是完整方案的精简版，必须保证完整性、不能碎片化；汇报 checklist：方案要点、关键取舍、风险与未覆盖项、需要用户准备的硬件、验收要点、评审改了什么（精简版未提及则补上）、完整方案文件路径、待拍板问题；末尾按四段式闸门卡请求授权。需要用户拍板的草稿（安全包络、动作清单等）按 2.5 先落盘 `.agents/local/drafts/` 并给出路径。
-7. **批准**：用户明确说同意/开始实施后：
+4. **实证与比较**（取代独立评审）：
+   - **事实出处**：关键硬件事实标可信度等级——手册页码/SDK 文件行（指到行）、走查、跑过脚本、实机复现；停在哪一级写哪一级，未证标 T。
+   - **一次性原型**：能廉价实验判定的决定点，在 `.agents/local/<slug>/prototype/<topic>/`（不提交、按方案隔离）搭最小实验，只回答一个决定；主机侧编译/仿真/headless/脚本，不碰板、不改生产源码与构建配置，不写测试框架、不做抽象；观察本身就是测试；回复写清试了什么、观察到什么、推荐哪个、路径，并声明原型是一次性的。条件触发、不强制数量：能廉价实验判定且有多个候选的默认做；权威资料能定论的不做；纯偏好不做；没有决定就不做原型。
+   - **方案比较**：有实质分歧的架构/接口/模块边界，用 `architect` 的双形状法或列 2-3 个候选，在 plan.md“方案比较与自检”里留一行式对照（候选/优点/代价/为何选它）；小任务只写选定方案加一句理由。`arena` 仍只在用户同意时用。
+5. **草案**：辅助大任务逐议题（摸底 → 实证/比较 → topic 草案 → 用户拍板 → 下一议题）；小任务直接草案。许愿模式 AI 定技术栈和架构，必要时内部按议题拆分；有界面先出静态 HTML 预览（先自己检查；查看方式：给文件路径 / 浏览器打开；无浏览器工具时如实说明）。草案要覆盖 plan.md 全部栏目（见 3.5）。
+6. **落盘**：持续落盘，不停到这一步才开始。写 `plan.md`、`state.json`（status=awaiting-user），向用户汇报前方案文件必须是最新的；小任务的 `preview/`、`changes.md` 按需创建，不为文件齐全增加负担。
+7. **自检**（主代理自己做，不派子代理）：汇报前对照清单过一遍，把结果写进 plan.md 的“方案比较与自检”小节（只写有缺口或有分歧的项，无缺口一行结论）：
+   - 需求覆盖：每条需求都能落到任务和验收标准；
+   - 决定点闭合：每个决定点有去向（已拍板/已查实/已实验/T/未决）；
+   - 事实出处：硬门禁有出处，未核实的标 T；
+   - 约束一致：不和项目规范、旧决策、资源、安全包络冲突；
+   - 接口完整：状态机/数据流/帧边界/错误路径；
+   - 验收可测：每条硬门禁可测有出处，能对应到验证计划/卡片；
+   - 安全包络完整：限值、高危白名单、禁做项、safe_stop、uid_quality、预授权不可逆动作无遗漏；
+   - 不过度设计：没有超出需求的抽象或防御。
+   发现问题就改，改完再过；无法闭合的写进未决问题或标 T，在汇报里说明。
+8. **口头汇报**：第一次完整汇报前先 Read `in-your-own-words/SKILL.md` 并执行，复述用户目标和需求，再口头汇报。口头汇报是完整方案的精简版，必须保证完整性、不能碎片化；汇报 checklist：方案要点、关键取舍、做了哪些实验/比较与证据、风险与未覆盖项、需要用户准备的硬件、验收要点、完整方案文件路径、待拍板问题；末尾按四段式闸门卡请求授权。需要用户拍板的草稿（安全包络、动作清单等）按 2.5 先落盘 `.agents/local/drafts/` 并给出路径。
+9. **批准**：用户明确说同意/开始实施后：
    - 先用 `check_contract.py` 校验 `plan.md` 的“未决问题”为空、安全包络必填项齐全，不满足就不进入批准。
    - 分支检查：当前分支；dirty 检查用 `git status --porcelain --untracked-files=all`，排除本方案的 `plan.md`/`state.json`、其他处于 `drafting`/`awaiting-user`/`abandoned` 的方案的 `plan.md`/`state.json`、`.agents/.gitignore`、`.agents/local/`（不排除整个 plan 目录）；本方案在用户追加路径里写过的文件（清单记在 `.agents/local/<slug>.json`）单独列出，由用户选随方案一起提交或保持未提交，不算 dirty；其他路径有修改或未跟踪文件就停下，列出路径，请用户 commit/stash，绝不自动 stash；有 dev 分支时任务分支从 dev 切出，无 dev 时从当前默认分支切出；非 git 仓库降级需用户同意；项目 `.gitignore` 若整体忽略 `.agents/` 则提示放行 plan/verify 路径。
    - 同 target 已有旧计划仍处于 `acceptance-pending` 时，批准前口头提示用户；`hardware` target 说明“旧计划待验收，新计划将归档旧合同”，用户确认后再继续。
    - 写 `state.json`（approved + 原话摘要脱敏 + plan_sha256）→ 写执行授权合同（`.agents/contracts/active/<slug>.json`，含 target 与 target_kind；同 target 旧合同归档/撤销；`software` target 不写合同）→ 按项目 Git 规范提交 `plan.md`、`state.json`、`.agents/.gitignore` → 直接交接 embedded-mode 同会话执行（显式传 slug）。
-   - 未批准按反馈改；重大改动重走评审。
+   - 未批准按反馈改；重大改动重走自检。
 
 ### 3.3 大任务判定（不含硬件风险）
 满足任一条按大任务：
@@ -138,7 +163,7 @@
 用户中途提新想法属于响应规则：接住并评估影响，给选项和推荐，不默默吞下也不直接拒绝。
 
 ### 3.5 文件布局 `.agents/plans/<slug>/`
-- `plan.md`（提交；除 re-plan 重新评审/批准外冻结）：
+- `plan.md`（提交；除 re-plan 重新自检/批准外冻结）：
   - 目标与范围（含非目标）
   - 前提、分支与合入
   - 已确认决定 D（只记用户明确确认的选项核心，不把选项里的示例细节当成用户决定）
@@ -150,12 +175,12 @@
   - 假设与默认决定（带依据）
   - 风险与待实测项 T（不预设阈值，由人判定）
   - 需要用户准备/参与的硬件与人工操作（列最后）
-  - 实现与方案不符时的处理（细节 AI 定并记录到 `changes.md`；影响安全包络/验收标准/架构/接口就停下，回到设计评审并重新批准）
-  - 评审结论摘要
+  - 实现与方案不符时的处理（细节 AI 定并记录到 `changes.md`；影响安全包络/验收标准/架构/接口就停下，回设计自检并重新批准）
+  - 方案比较与自检（有实质分歧的架构决定一行式对照；自检发现的问题与怎么补的，无缺口一行结论）
   - 未决问题（批准时必须为空）
   - 已否决的选项及理由
 - `state.json`（提交，最小状态，规范化 JSON）：slug、target、target_kind、mode、size、status、current_topic、next_step、approved_at、approval_words（脱敏摘要，不含本机路径）、plan_sha256、auth_ref（相对路径，不含本机绝对路径；`software` 为空）、updated_at。只在门禁点（approved、开始执行、待验收、验收完成/放弃、验收返工 `acceptance-pending → executing`、re-plan 回 `drafting`/`awaiting-user`）提交；执行期进度写 `.agents/local/<slug>.json`（不提交）。
-- `drafts/`、`research/`、`review.md`、`preview/`、`changes.md`：本地不提交（按需创建），忽略规则统一写在 `.agents/.gitignore`。
+- `drafts/`、`research/`、`preview/`、`changes.md`：本地不提交（按需创建），忽略规则统一写在 `.agents/.gitignore`（v21 起不再有 `review.md`）。
 - `acceptance.md`：验收阶段产出，提交。
 
 ### 3.6 状态机
@@ -166,7 +191,7 @@
 - 验收返工：`acceptance-pending → executing`（门禁点提交；记录用户验收意见到 `changes.md`/`acceptance.md`；safety 未变则合同保持有效，无需重新授权；safety 变了按 re-plan 处理）。
 - `acceptance-pending → abandoned`（用户决定放弃）。
 - `approved`/`executing` 中途用户决定放弃 → `abandoned`（门禁点提交；`hardware` target 的合同 revoked 并归档）。
-- re-plan：影响安全包络/验收标准/架构/接口时停下，状态回到 `drafting` 或 `awaiting-user`（门禁点提交），旧合同标记 revoked 并归档，重新评审/批准后生成新合同。
+- re-plan：影响安全包络/验收标准/架构/接口时停下，状态回到 `drafting` 或 `awaiting-user`（门禁点提交），旧合同标记 revoked 并归档，重新自检/批准后生成新合同。
 - `drafting`/`awaiting-user` → 续做设计而非新建；有多份时列出来让用户选，或选“新建任务”；
 - `drafting`/`awaiting-user` → `abandoned`（用户明确说不做了；此时没有合同，从未提交过的方案不必为此提交）；
 - `accepted`/`abandoned` 忽略；
@@ -184,14 +209,14 @@
 目的：方案讨论时间长时，防止上下文压缩丢失没有落盘的细节。只给写权限不够，还要规定什么时候必须写。
 
 - 默认模板，方案阶段不用问就能新建和修改：
-  - `.agents/plans/<slug>/`：`plan.md`、`state.json`、`drafts/`、`research/`、`review.md`、`preview/`、`changes.md`；
-  - 辅助文件：`.agents/.gitignore`，以及 `.agents/local/` 下的 `sessions/<session_id>.json`、`drafts/`（给用户确认的草稿，见 2.5）、`<slug>.json`、`build/`（设计期临时构建，写明用途）；同目录的合同摘要和动作锁只归 `run_tool` 写；
+  - `.agents/plans/<slug>/`：`plan.md`、`state.json`、`drafts/`、`research/`、`preview/`、`changes.md`；
+  - 辅助文件：`.agents/.gitignore`，以及 `.agents/local/` 下的 `sessions/<session_id>.json`、`drafts/`（给用户确认的草稿，见 2.5）、`<slug>.json`、`<slug>/prototype/`（设计期一次性原型，按方案隔离）、`build/`（设计期临时构建，写明用途）；同目录的合同摘要和动作锁只归 `run_tool` 写；
   - 用户在 setup 里追加的路径（例如项目习惯用的 `docs/plan.md`、`docs/research/`），默认为空。规则文件是全局的，追加的路径对所有项目生效，setup 要向用户说明；追加路径里原本就有、不是本方案创建的文件，先问用户再改。
 - 方案阶段一律不写（优先于上面的可写清单；用户追加路径里的文件按上一条办）：源码、构建和工程配置、`verify-<target>`、授权合同、已有的项目文档（README、AGENTS.md、CLAUDE.md、协议文档、资源分配表等）、全局配置；不提交、不建分支。需要改已有项目文档时，写成 `plan.md` 里的任务，批准后再做。
 - 必须落盘的时机：
   - 首轮问题得到用户答复后，立即建 `plan.md`（先只有目标、已确认决定、未决问题）和 `state.json`（`drafting`），不等草案成形；
   - 用户每拍板或否决一项，当轮写入；`plan.md` 增加“未决问题”和“已否决的选项及理由”两节，批准时“未决问题”必须为空；
-  - 调研子代理返回、一轮评审结束、一个议题定稿后，先写文件再进入下一步；
+  - 调研子代理返回、一个议题定稿后，先写文件再进入下一步；
   - 向用户做方案汇报之前，文件必须已是最新。
 - 压缩后恢复：`SessionStart` hook（matcher `compact`）提示 AI 先重读当前方案文件和正在用的技能文件再继续，细节见第 5 节 Hooks。
 - 生效范围：通过 embedded-mode 或 design-* 进入的方案阶段；普通聊天不自动建文件。规则文件每个会话都会加载，所以规则正文里必须写明这个范围。批准后 `plan.md` 照旧冻结。例外：`.agents/local/drafts/` 按 2.5 作为跨技能、跨阶段的固定辅助目录，不受本节范围限制。
@@ -200,9 +225,11 @@
 
 ### 3.8 复用 pstack 能力
 - `in-your-own-words`：直接用。
-- `architect`：借检查表（追踪涉及系统、模块边界与签名、每份状态一个 owner），不单独调用。
-- `interrogate`：不直接套（面向代码变更、要求跑起来证明），改写为上述方案评审协议。
-- `arena` / `swarm`：默认不用，仅架构路线真有争议且用户同意时可选。
+- `architect`：借双形状法与检查表（追踪涉及系统、模块边界与签名、每份状态一个 owner），不单独调用。
+- `prototype`（`playbooks/prototype.md`）：方案阶段的一次性原型规则见 3.2 第 4 步；执行阶段的 prototype playbook 保留。
+- `blast-radius`：借可信度等级（指到行/走查/跑过/实机复现），用于方案阶段的事实出处标注。
+- `interrogate`：不用于抽象方案；保留为代码变更（diff）的对抗式评审，评审者用 `general-purpose` 只读 brief（发现必须能跑出来、只报不修、按意图判断）。
+- `arena`：默认不用，仅架构路线真有争议且用户同意时可选；交叉评审同样用 `general-purpose` 只读 brief。
 - `create-verification-skill` / `maintain-verification-skill`：方案阶段只读检查，放行后由执行阶段调用。
 
 ## 4. 嵌入式执行机制
@@ -229,7 +256,7 @@
 - `create-verification-skill` 只校验/生成 `verify.json` 的 `safety`，不静默改写；`hardware` target 必须生成/校验：带执行器的 target 的 `safe_stop`；`target.uid_quality` 为 `unique | weak` 时的标准动作 `read_uid`（`none` 时不生成、不要求）；`probe_enum` 仅在调试探针类链路上可选生成（不生成时 `run_tool` 不查找探针，直接用合同里的 `link_id`）。并报告白名单与 actions 的差集（`irreversible` 动作未预授权、未进白名单属于合法差集，单独列出，不算 safety 漂移，不静默删除或改写）。与合同不一致 → 合同失效，口头重新授权。
 - 三条变更路径：
   - (a) `verify.json` safety 意外漂移 → 从 `plan.md` 恢复并重新生成合同（口头重新授权）；
-  - (b) 有意新增/修改高危动作或安全包络 → 更新 `plan.md` 安全包络 → 回设计评审 + 重新批准 → 新合同。唯一例外：执行中途才发现必须做的 `irreversible` 动作，可先登记进 `verify.json.actions`（标 `irreversible: true`），但未获单次授权前不能执行，按 4.3 办；这一步不改 `verify.json.safety` 和 `plan.md`，不触发 safety 哈希失效；
+  - (b) 有意新增/修改高危动作或安全包络 → 更新 `plan.md` 安全包络 → 回设计自检 + 重新批准 → 新合同。唯一例外：执行中途才发现必须做的 `irreversible` 动作，可先登记进 `verify.json.actions`（标 `irreversible: true`），但未获单次授权前不能执行，按 4.3 办；这一步不改 `verify.json.safety` 和 `plan.md`，不触发 safety 哈希失效；
   - (c) 低危动作新增/修改 → 只改 `verify.json` 的 `actions`，记入合同变更日志，合同继续有效，下一次汇报时告知用户。
 - 运行时所有动作参数按 `safety` 限值校验；依赖未确认 T 或 unbound 身份的动作拒绝（`safe_stop` 除外，见 4.3）。
 - 授权失效语义：safety 哈希与合同不一致 → 整个合同失效，`run_tool` 拒绝除 `safe_stop` 外的所有动作；软件工作继续，按上面三条路径处理。
@@ -266,7 +293,7 @@
   - `uid_quality=none`：不生成 `read_uid`（登记了 `read_uid` 的 verify 直接报错），不走 `--bind-identity`、不复读。状态迁移：`--create` 后合同为 `unbound`；`--confirm-link` 或 `--set-bench` 任一条命令执行后，若同时满足“`link_confirmed`（`link_confirm_mode` 为 `id` 或 `single`）+ 台架已登记且功率级/执行器均断电”，立即把 `identity_level` 置为 `link-only`（记 `identity_reason=uid_quality_none`）；重复调用幂等。若台架登记为 `power on` 或 `actuators on`，不迁移，保持 `unbound`，并提示先断电登记；之后改回断电再触发迁移。`uid_quality=none` 下 `--bind-identity`、`--rebind` 明确拒绝。`link-only` 后按 4.3 放行台架动作，无 UID 复读。若之后想改用 UID，必须回设计改 `safety.target.uid_quality` 并重新批准。
   - 链路变更：再次 `--confirm-link` 得到的 (`link_id`, `link_confirm_mode`) 与合同已记录的不同，视为换链路。换链路前台架必须已登记为功率级/执行器断电（否则拒绝）；变更判定按 `(link_id, link_confirm_mode)` 比较，变更后清空 `uid_checked_session`：`unique/weak` 下把 `identity_level` 重置为 `unbound`、清空 `target_uid`，需重新 `--bind-identity`（已 `bound` 的板换链路按换板处理，记日志）；`none` 下若台架为断电登记则保持/置为 `link-only`，否则 `unbound`。已有 `link_id` 时省略 `--link-id` 等于把链路改成单连接确认，同样按变更处理；不静默保留旧 `link_id` 又标 single。
   - **不可逆动作的授权**：方案阶段已预授权的 `irreversible` 动作（在 `safety` 授权范围里按 `action_id` + 精确参数值列出）直接执行，不再单独问。未预授权的（含用户拒绝在方案期预授权、或执行中途才发现必须做的）按下面办：
-    - 执行中途新发现的，AI 先写脚本并在 `verify.json.actions` 登记（标 `hazard: high` 和合法 `irreversible_kind`），这是“高危必须回设计评审”的唯一例外；登记后仍不能执行。没有合法 `irreversible_kind` 的动作不算不可逆，一律回设计评审。
+    - 执行中途新发现的，AI 先写脚本并在 `verify.json.actions` 登记（标 `hazard: high` 和合法 `irreversible_kind`），这是“高危必须回设计自检”的唯一例外；登记后仍不能执行。没有合法 `irreversible_kind` 的动作不算不可逆，一律回设计自检。
     - `run_tool` 发现 `irreversible` 动作不在预授权范围、也没有有效单次授权时，在动手前那一刻拒绝执行。AI 停下单独问用户：说清烧什么、为什么、不可逆后果是什么。
     - 用户明确同意后，运行 `run_tool --authorize-irreversible`（带 `action_id` 和精确参数值）：`run_tool` 校验该 `action_id` 已在 `verify.json.actions`、带合法 `irreversible_kind`，把这次授权写进合同的 `irreversible_grants` 并重算合同摘要；记录同时包含当时该动作脚本的 sha256，执行时脚本变了该授权作废、重新询问。它不属于 `safety`，不改 `verify.json.safety` 和 `plan.md`，不触发 safety 哈希失效。
     - 单次授权只对应这一个 `action_id` 和这一组精确参数值，用一次就失效；动作开始执行即标已消费，失败或超时后重试要重新询问；参数值或 `action_id` 不符一律拒绝。
@@ -282,7 +309,7 @@
 - 会改变板子状态、驱动执行器或可能 attach/halt/reset 目标的操作必须走 `run_tool.py` 登记动作。
 - 真正只读白名单（列探针、读日志、查询状态等不 attach / 不 halt / 不 reset / 不改时钟的操作）可直接用只读 MCP（仅限 `verify.json.mcp_readonly` 白名单内）或只读命令，不需登记；读寄存器/内存若需 attach 或 halt 会改变目标运行状态、不算只读，必须走 `run_tool` 登记动作（unbound 阶段除 `read_uid`（`uid_quality=none` 时无）和链路标识确认外不放行）。
 - 设计阶段只允许上述真正只读查询，且仅在用户已说明台架安全时。
-- AI 需要新动作时自己写脚本并在 `verify.json` 登记：低危立即生效并记日志；高危必须回设计评审并重新批准（见 4.2 三条路径）；`irreversible` 动作中途发现的例外见 4.3，登记后仍需用户单次授权。
+- AI 需要新动作时自己写脚本并在 `verify.json` 登记：低危立即生效并记日志；高危必须回设计自检并重新批准（见 4.2 三条路径）；`irreversible` 动作中途发现的例外见 4.3，登记后仍需用户单次授权。
 - 编译/静态检查/不碰板的构建不属于碰板动作，不登记。
 
 ### 4.5 安全与失败处理
@@ -299,7 +326,7 @@
 - 范围说明：嵌入式 Linux/Android 的烧录/擦除（dd、adb/fastboot 等）第一阶段通过 `verify-<target>` 的自定义 `run_tool` 动作支持，守卫内置最小规则（见第 5 节 Hooks）；不作为独立子流程。
 
 ### 4.6 实现与方案不符（re-plan）
-停下 → 写 `changes.md` → 低风险实现细节记录后继续；影响安全包络/验收标准/架构/接口 → 状态回到 `drafting`/`awaiting-user`，旧合同 revoked 并归档，回设计评审并重新批准，批准后生成新合同。
+停下 → 写 `changes.md` → 低风险实现细节记录后继续；影响安全包络/验收标准/架构/接口 → 状态回到 `drafting`/`awaiting-user`，旧合同 revoked 并归档，回设计自检并重新批准，批准后生成新合同。
 
 ### 4.7 验收阶段
 - `embedded-mode` 全部任务完成后按这个顺序收尾：仍在 `executing` 时 Read `deliver-for-acceptance` playbook，跑完能自动跑的验收项 → 写 `.agents/plans/<slug>/acceptance.md`（列清待人工硬件项、未覆盖项、已知缺陷）→ 写 `state.json` status=acceptance-pending，与 `acceptance.md` 一起提交（门禁点）。此后 `hardware` target 的合同保持 active，但 `run_tool` 只允许 `safe_stop`、只读动作和身份复读；`software` target 无合同限制。
@@ -309,17 +336,17 @@
 ## 5. Claude Code 实现细节
 
 - 命令 `/embstack:<名>` 只给用户；主代理 Read 绝对路径加载技能。
-- 子代理 `embstack:embedded-agent`（实施，frontmatter `model: inherit`，不读整份 SKILL.md）；`embstack:design-reviewer`（只读评审，工具不含 Write/Edit/NotebookEdit）。
-- 角色模型/effort 从 `~/.claude/rules/embstack.md` 读取（`inherit` 表示省略 model；只用 Agent schema 允许值；effort 只在 schema 提供时写）。
+- 子代理 `embstack:embedded-agent`（实施，frontmatter `model: inherit`，不读整份 SKILL.md）；只读评审（`interrogate`/`arena` 的对抗者与交叉裁判）用 `general-purpose` 加只读 brief，不设专用评审角色。
+- 角色模型/effort 从 `~/.claude/rules/embstack.md` 读取（`inherit` 表示省略 model；只用 Agent schema 允许值；effort 只在 schema 提供时写）：实施子代理、调研子代理、方案与判断。
 - 脚本只用 Python 标准库，Windows/Linux 兼容。
 - 项目规范目录 `.agents/`：`.agents/plans/<slug>/`、`.agents/contracts/active|archive`、`.agents/evidence/`、`.agents/local/`、`.agents/skills/verify-<target>/`（含 `features/` 卡片）；`.claude/skills/verify-<target>/SKILL.md` 为指针。
-- `.agents/.gitignore`（提交，由 setup、设计 skill 或批准流程/embedded-mode 进入时创建/维护）：`/contracts/`、`/evidence/`、`/local/`、`/plans/*/drafts/`、`/plans/*/research/`、`/plans/*/review.md`、`/plans/*/preview/`、`/plans/*/changes.md`（前导 `/` 只匹配 `.agents/` 根下，避免误忽略 verify 技能下的同名子目录）。写合同前用 `git check-ignore` 校验。
+- `.agents/.gitignore`（提交，由 setup、设计 skill 或批准流程/embedded-mode 进入时创建/维护）：`/contracts/`、`/evidence/`、`/local/`、`/plans/*/drafts/`、`/plans/*/research/`、`/plans/*/preview/`、`/plans/*/changes.md`（前导 `/` 只匹配 `.agents/` 根下，避免误忽略 verify 技能下的同名子目录）。写合同前用 `git check-ignore` 校验。
 - 提交/忽略矩阵：
   - 提交：`.agents/plans/<slug>/plan.md`、`state.json`、`acceptance.md`；`.agents/skills/verify-<target>/`（SKILL.md、verify.json、scripts、features/）；`.claude/skills/verify-<target>/SKILL.md`（指针）；`.agents/.gitignore`。
-  - 忽略：`.agents/plans/<slug>/` 下 `drafts/`、`research/`、`review.md`、`preview/`、`changes.md`；`.agents/contracts/`、`.agents/evidence/`、`.agents/local/`。
+  - 忽略：`.agents/plans/<slug>/` 下 `drafts/`、`research/`、`preview/`、`changes.md`；`.agents/contracts/`、`.agents/evidence/`、`.agents/local/`（含设计期原型）。
 - Git 硬规则（来自用户全局规则，项目规范不可覆盖）：不直接提交/推送到 main、不写 AI 署名/Co-Authored-By。
 - 可被项目规范覆盖的默认：其余全部（分支命名、merge 不 rebase、任务分支从 dev 切出等；无 dev 时从当前默认分支切出）。
-- 批准前分支检查见 3.2 step 7。
+- 批准前分支检查见 3.2 第 9 步。
 - Hooks：
   - **作用域统一**：项目标记 = 存在 `.agents/plans/`、`.agents/skills/verify-*` 或 `.agents/contracts/` 之一；embstack 会话标记 = embedded-mode / design-* 进入时写本会话自己的 `.agents/local/sessions/<session_id>.json`（项目根 + 当前方案 slug，slug 确定或切换时更新），每个会话一份，互不覆盖；Bash 守卫与 MCP 守卫共用同一判定：项目标记存在且（会话标记匹配当前会话或子会话，或环境无会话 id 时按项目标记）。非 embstack 项目/会话不拦截。hook 从 stdin JSON 取 `session_id`。
   - **PreToolUse 守卫 `guard.sh`**：依次找 python3 / py -3 / python；找不到解释器时，若原始命令匹配已知烧录/调试工具族则拒绝，否则放行并警告；解析或运行错误时，仅当原始命令疑似工具族才 fail-closed（退出码 2），否则放行并警告。解析范围：直接命令 + 常见包装器（分隔符、嵌套 shell、xargs、完整路径、`python -m`/`-c`、make flash、powershell -Command、cmd /c、.bat/.cmd）+ 已知工具族 + 脚本浅层扫描；不保证拦截任意间接调用，文档写明防误操作非安全边界。只放行哈希匹配（`verify.json.tool_sha256`）的 `<项目根>/.agents/skills/verify-*/scripts/run_tool.py`，以及插件目录里那份 `run_tool.py` 的合同子命令（见 4.1）；`--version`/`--help` 与真正只读命令放行。
@@ -332,7 +359,7 @@
 
 - 环境检查（Python、Git、bash/Git Bash；缺 Python 时明确要求安装，因为守卫和 `run_tool` 依赖它）。
 - 子代理模型路由（schema 允许值或继承省略；大/中/小预算；中转站映射提醒）；其余可配置项参考 pstack 的 setup 做法（独立配置文件、可重复运行、差分预览）。
-- 协作规范模板（通用规范 + 个性化章节，个性化从现有 CLAUDE.md 预填，用户确认后写入；含回复语言跟随用户、中文说人话、术语对照、编号问题格式、`downgraded:`、weak、链路标识与 `link-only`（原 probe-only）的定义）。
+- 协作规范模板（通用规范 + 个性化章节，个性化从现有 CLAUDE.md 预填，用户确认后写入；含回复语言跟随用户、中文说人话、术语对照、编号问题格式（默认纯文本，仅用户明确要求时用 `AskUserQuestion`）、`downgraded:`、weak、链路标识与 `link-only`（原 probe-only）的定义）。角色行只含实施子代理、调研子代理、方案与判断。
 - 落点：写独立文件 `~/.claude/rules/embstack.md`（Claude Code 官方全局规则目录，每个新会话自动加载；pstack 的 Claude Code 适配同样写 `~/.claude/rules/pstack-models.md`）。setup 自己的内容只写这个规则文件，不往 `CLAUDE.md` 写入或做块替换；只有下面的“冲突处理”经用户单次授权后才改冲突处。若用户设置了 `CLAUDE_CONFIG_DIR`，规则目录、插件清单和会话记录都改从该目录取（官方文档规定）。
 - 方案阶段可自动写入的文件清单：提供默认模板，用户可增删，写入同一个规则文件（内容见 3.7）。
 - 冲突处理：遇到已有的全局规则或设置文件（`~/.claude/rules/`、`CLAUDE.md`、`settings.json` 等）与 setup 写入内容或文件清单冲突时，逐项说明冲突与差异（如 `CLAUDE.md` 的“未同意前不改文件”与文件清单冲突），询问用户意见：用户自行修改，或单次授权 AI 修改。未获授权前不允许修改这些文件。
@@ -347,7 +374,7 @@
 - 生成并列个人入口 `~/.claude/skills/<handle>-mode/`（或项目级）。
 - 生成时复制 `resolve_plugin_root.py`。
 - 运行时从 installed_plugins.json 取 installPath（找不到按缓存目录 glob），Read 插件里的 embedded-mode SKILL.md 并遵循，叠加个性化覆盖；插件缺失停下给指引。
-- 个性化从 Claude Code 会话记录 `~/.claude/projects/<slug>/<session>.jsonl` 挖掘；可覆盖项示例：沟通语言、是否允许 AI 自动触发技能（覆盖 `disable-model-invocation`）、模型路由与 effort；用 AskUserQuestion，不可用时回退纯文本；不建 worktree、不建 PR。
+- 个性化从 Claude Code 会话记录 `~/.claude/projects/<slug>/<session>.jsonl` 挖掘；可覆盖项示例：沟通语言、是否允许 AI 自动触发技能（覆盖 `disable-model-invocation`）、模型路由与 effort；提问默认纯文本编号问题，仅用户明确要求时用 AskUserQuestion；不建 worktree、不建 PR。
 
 ## 8. 测试
 
@@ -355,18 +382,18 @@
   - 守卫：作用域统一（项目标记 + 会话标记 + 子会话）、第二个会话进入后第一个会话仍被拦截、拦截族、嵌套 shell、powershell/cmd、只放行哈希匹配 run_tool.py、只读放行、dd/adb/fastboot 子命令规则（`dd of=/dev/sdb` 被拦、`dd of=/dev/sda` 被拦并警告、`dd of=./x.img` 放行、无 `of=` 放行）、缺解释器对工具族 fail-closed / 其它放行警告、解析错误疑似才 fail-closed、MCP 作用域与 `mcp_readonly` 白名单匹配（变更类工具名拦截优先于白名单）。
   - run_tool.py：无合同、合同 revoked、unbound 两阶段放行/拒绝矩阵、UID 不可用或 weak 时降级 `link-only` 并放行合同内动作、`link_fail` 不降级、链路标识未确认不降级、已 `bound` 后读不到不降级、UID 不匹配拒绝、safety 哈希变更整个合同失效、规范化 JSON 哈希稳定、低危动作新增不影响授权、低危脚本哈希不符拒绝、按 touches/effects 误标高危被拒（含 attach）、高危动作新增走三条路径、链路标识 `link_id` 不匹配/变更后清 `uid_checked_session` 与身份重置、`link_mode=direct` 不枚举探针且 safe_stop 走 CAN 可用、`read_uid_evidence` 按应用层证据校验且 `unavailable` 触发 `link-only`、会话不匹配与子会话、无会话 id 回退/拒绝、锁互斥/续期/过期接管、tool_sha256 不匹配硬阻断、protocol_sha256 警告、合同摘要篡改失效、合同只能经受控子命令修改且修改后摘要同步重算、`depends_on` 未确认 T 拒绝、`software` target 跳过合同/动作锁且能跑通闭环、blocked-physical 继续、探针枚举失败人工确认、未设置 absent、`--revoke`、`--set-bench`、`--bind-identity`、`--confirm-link`/`--link-id`（含 `--confirm-probe`/`--probe-sn` 兼容别名，插件副本同样接受 `--confirm-link`）、`--log-low-hazard`、safe_stop 触发与无 safe_stop 时停止并要求断电（direct/probe 两种链路、合同缺失/撤销/归档、`single` 模式）、protection_check 故障注入；`uid_quality=none` 迁移（confirm 与 set-bench 任意顺序、幂等、power on 不迁移、`--bind-identity`/`--rebind` 被拒、登记 read_uid 被拒）。
   - setup：写 `~/.claude/rules/embstack.md`（首次创建、覆盖、备份、diff、幂等、`--remove` 删除、无 frontmatter、`apply` 与 `commit` 别名等价）；冲突处理（未授权不改 `CLAUDE.md`/`settings.json`；授权后只改被授权的差异，差异变化后旧授权失效；`settings.json` 合并后原有条目不丢；备份不落在 `rules/` 下）；`CLAUDE_CONFIG_DIR` 生效时落点跟随；方案阶段可写文件清单模板可增删并写入规则文件。
-  - 方案阶段：`check_contract.py` 在“未决问题”非空时拒绝批准；`compact_reminder.py` 只对会话标记匹配的会话注入，并按方案状态给出正确的重读文件。
+  - 方案阶段（v21）：`check_contract.py` 在“未决问题”非空时拒绝批准；`compact_reminder.py` 只对会话标记匹配的会话注入，并按方案状态给出正确的重读文件；`static_check.py` 反例：`design-reviewer`、`评审子代理`、`评审结论摘要`、`review.md` 不出现在插件正文与规则模板；`.agents/.gitignore` 不含 `/plans/*/review.md`；`plan.md` 栏目含“方案比较与自检”模板说明。
   - `safe_stop` 可用性：合同缺失、归档、撤销、失效，unbound 的新合同，`link_mode=direct` 传合同 `link_id`/空值不枚举、`probe` 且 `supports_probe_sn=true` 传记录标识/无标识时枚举单探针可用/零个或多个报错断电、`probe` 且 `supports_probe_sn=false` 枚举单探针与记录不一致仍停机并提示/多个报错断电、active 合同为 `single` 且归档合同有 `link_id` 时传空不取归档旧 ID、active 缺失时回退最近归档 `link_id`、`identity_hold`，会话不匹配，验收状态，残留锁，锁被运行中的动作占用，每种情况都按 4.3 执行；占用者是 `irreversible` 动作时不强行终止；`run_tool.py` 哈希不匹配时拒绝并要求断电。
   - 插件目录的 `run_tool.py`：没有 `verify-<target>` 时能创建、撤销、归档合同，执行板级动作被拒。
   - 方案状态限制：`acceptance-pending` 下烧录/驱动被拒，只读和身份复读放行；返工回 `executing` 后恢复。
-  - 草稿先展示：setup 的 `preview` 后、create 阶段一、maintain 提出 safety 变更时，草稿文件存在且内容包含完整规则/安全包络/diff；`AskUserQuestion` 的问题文本引用的草稿与文件一致；草稿确认后保留在 `.agents/local/drafts/`；`.agents/local/drafts/` 跨阶段可写且不被 `.gitignore` 提交。
+  - 草稿先展示：setup 的 `preview` 后、create 阶段一、maintain 提出 safety 变更时，草稿文件存在且内容包含完整规则/安全包络/diff；用 `AskUserQuestion` 时的问题文本引用的草稿与文件一致；草稿确认后保留在 `.agents/local/drafts/`；`.agents/local/drafts/` 跨阶段可写且不被 `.gitignore` 提交。
   - 不可逆动作：方案阶段预授权的 `irreversible` 动作按参数值匹配后直接执行，值不符被拒；未预授权的在动手前拒绝，AI 停下询问，同意后经 `--authorize-irreversible` 记入合同再执行，不同意记 `blocked-physical:` 并继续；单次授权写入前后 safety 哈希不变、合同保持有效；只可用一次，第二次被拒；换参数值或换 `action_id` 被拒；动作开始即标已消费，失败或超时后重试被拒、须重新询问；换参数值、换 `action_id` 或动作脚本 sha256 变化均被拒；`--authorize-irreversible` 对未登记动作或无合法 `irreversible_kind` 的动作拒绝；单次授权不绕过 `unbound`、`identity_hold`、`acceptance-pending`、合同失效或撤销、safety 数值限值、禁做项、未确认 T 依赖和 `protection_check`；中途新登记的 `irreversible` 动作登记后、授权前被拒，授权后可执行；用户拒绝预授权、只登记进白名单的方案可正常批准；`link-only` 下同规则。
   - 身份与降级补充：`read_uid` 超时、乱输出、缺连接证据都按 `link_fail`；`link-only` 下超限值和依赖未确认 T 的动作仍拒绝；`identity_hold` 下只放行 `safe_stop`、只读和身份复读，复读一致自动解除；`--rebind` 三种结果；本会话首个改变状态的动作前自动复读、`--set-bench` 后重新复读、复读 `link_fail` 拒绝该次动作、功率级上电时跳过并记日志；`link-only` 升级为 `bound`；多探针且工具不支持指定标识时拒绝；无 SN 的链路按用户确认放行；`uid_quality=none` 时不生成/不要求 `read_uid`，`--confirm-link` + 断电台架登记后直接 `link-only`，无 UID 复读，超限值和依赖未确认 T 的动作仍拒绝；无 `probe_enum` 时不做探针枚举直接跑（如 OTA/CAN 链路）；缺 `target.uid_quality` 拒绝批准；没有 `verify-<target>` 时能创建合同。
   - 设计状态机与交接：drafting/awaiting-user 续做、approved/executing 无合同（硬件暂停、软件继续）、哈希不匹配启动即停、多 approved/acceptance-pending 方案选择/新建任务、新会话进入 acceptance-pending 走验收流程、同 target 旧计划待验收时批准前提示、CRLF 哈希稳定、acceptance-pending 写入（state.json 与 acceptance.md 一起提交）、返工 acceptance-pending→executing、approved/executing 中途放弃→abandoned、accepted 写入与归档时机、re-plan 回设计。
-  - Git：dirty 检查只排除 3.2 第 7 步列出的文件（不排除整个 plan 目录）、有其他未批准方案时不挡住本方案批准、追加路径里的文件单独列出、干净仓库首次设计后批准 dirty 检查通过且 `.agents/.gitignore` 被提交、`.agents/.gitignore` 前导 `/` 不误忽略 verify 子目录、`git check-ignore`、非 git 降级、upstream 冻结、有/无 dev 分支规则。
+  - Git：dirty 检查只排除 3.2 第 9 步列出的文件（不排除整个 plan 目录）、有其他未批准方案时不挡住本方案批准、追加路径里的文件单独列出、干净仓库首次设计后批准 dirty 检查通过且 `.agents/.gitignore` 被提交、`.agents/.gitignore` 前导 `/` 不误忽略 verify 子目录、`git check-ignore`、非 git 降级、upstream 冻结、有/无 dev 分支规则。
   - automate-me 生成入口与插件根解析；create/maintain verify（旧 schema 迁移、`.cursor/skills` 迁移、features 卡片与验收标准映射、safety 与 plan 一致性、标准动作生成与差集报告、`target_kind` 判定）；check_diff_guard / check_contract；Windows 路径与命令。
 - 静态校验器带反例：清单、frontmatter、链接、残留字符串（pstack-models、agent-transcripts、`~/.cursor/projects`、`\.cursor`、`\bPR\b` 等词边界正则、poteto、裸技能名、disable-model-invocation 矩阵、skill 变量与 allowed-tools 禁用）、design-common 共享引用、state.json / plan 目录结构、schema 校验。
-- 会话审计（模型行为，单元测试测不了，靠端到端会话和读会话历史检查）：首轮答复后建 `plan.md`/`state.json`、拍板或否决当轮写入、调研和评审后先写文件、汇报前文件最新、降级时告知用户一次。
+- 会话审计（模型行为，单元测试测不了，靠端到端会话和读会话历史检查）：首轮答复后建 `plan.md`/`state.json`、拍板或否决当轮写入、调研和实验后先写文件、汇报前文件最新、降级时告知用户一次。
 - 干净配置端到端安装与 hook 集成测试（CLI 不可用走降级）。
 - 无板环路覆盖：设计 → 批准 → 同会话交接 → 假探针 → 验收；纯上位机（`software` target）设计 → 批准 → 闭环执行 → 验收。
 - Linux 侧没有环境就明确列为待验证项。
@@ -396,9 +423,9 @@
 4. 授权只绑定 `safety`（高危白名单 + 数值限值 + 禁做项 + 授权范围）+ 链路标识 `link_id` + 板 UID（读不到或 `uid_quality=none` 时见第 15、20 条；换同型号板子口头确认后重新绑定）+ 台架状态；低危动作新增不影响授权；safety 变化则整份合同失效。
 5. Git：项目规范优先，插件默认只兜底。
 6. 两个设计 skill：`design-assisted`、`design-wish`，共用公共流程；支持手动调用；大/小任务 AI 先判断，难判断并进首轮问题；两种模式用户可改判；判定不含硬件风险。
-7. 方案文件放 `.agents/plans/` 并提交仓库；调研报告、评审记录、草案、预览本地不提交；执行授权合同放 `.agents/contracts/active/` 本地不提交。
+7. 方案文件放 `.agents/plans/` 并提交仓库；调研报告、草案、预览本地不提交；执行授权合同放 `.agents/contracts/active/` 本地不提交。
 8. 设计阶段定下验收标准和验证计划；没有 `verify-<target>` 时留到执行阶段由主流程调用 `create-verification-skill` 创建；保留 `features/` 卡片。
-9. 口头汇报是完整方案的精简版，必须完整不碎片化，并补上要点/取舍/风险/硬件/验收/评审改动及完整方案路径；第一次完整汇报前先执行 `in-your-own-words`。
+9. 口头汇报是完整方案的精简版，必须完整不碎片化，并补上要点/取舍/风险/硬件/验收/实验与比较证据及完整方案路径；第一次完整汇报前先执行 `in-your-own-words`。
 10. 用户批准后设计 skill 直接交接 `embedded-mode` 同会话执行，主代理统筹指挥子代理。
 11. 调研范围含本地项目/SDK/资料，所有调研产出 `.md` 报告；调研强度：小任务 1 个浅调研子代理、中等及以上默认 2 个并行（网上 + 本地）、更重或超过 2 个前先报数量/范围/成本；用户明确要求简单则 1 个，要求详细/深度则允许 3 个及以上。
 12. 授权记录放本地不提交；批准后同会话交接。
@@ -411,3 +438,6 @@
 19. 需要用户确认的草稿必须先让用户看到：完整草稿写到项目根下 `.agents/local/drafts/<主题>.md`（跨技能跨阶段可写的固定辅助目录）并在对话里给出绝对路径与摘要后再问确认；内容很短可同时贴对话；`preview` 的完整 diff 不得只给摘要；草稿确认后保留。
 20. 身份机制按目标声明的能力走（不假定调试探针或可读 UID）：`target.uid_quality` 取值 `unique | weak | none`；`none` 时不生成 `read_uid`、跳过 UID 绑定，确认链路标识并登记断电台架后进入 `link-only`；`read_uid` 的读取渠道不限调试口，证据字段由 `verify.json.read_uid_evidence` 按渠道声明；链路标识可为探针 SN、适配器序列号/VID:PID、串口名、主机地址等，无稳定标识时用户确认单连接；`probe_enum` 只在调试探针类链路可选，动作用 `link_mode: probe | direct` 决定是否走探针枚举；`probe-only` 更名为 `link-only`，动作锁按 target 互斥；合同字段 `link_id` + `link_confirm_mode`（派生 `link_confirmed`）；`--confirm-link`/`--link-id` 为规范命令（插件副本也接受），旧名作别名；链路变更清 UID 复读并重置身份。
 21. `setup_rules.py` 写入子命令改名 `apply`（保留 `commit` 兼容别名）；create-verification-skill 生成的 `golden_smoke.py` 查插件根要走 `resolve_plugin_root.py` 或兼容多层缓存目录，不再写死单层 glob。
+22. 方案阶段去掉独立评审子代理：质量靠问清楚、查实证（事实出处分级）、一次性原型（条件触发、不强制数量、主机侧、不碰板、不改生产源码与构建配置，放 `.agents/local/<slug>/prototype/<topic>/`）、方案比较（plan.md 一行式对照），加主代理自检清单（落 plan.md“方案比较与自检”小节，轻量，只写缺口）；汇报 checklist 用“做了哪些实验/比较与证据”取代“评审改了什么”。
+23. 提问默认直接在对话正文输出编号问题与选项，不主动用 `AskUserQuestion` 弹窗；只有用户明确要求时才用弹窗。
+24. 版本号规则 `0.x.y`：较大框架/流程/架构改动 x+1 且 y 置零，小更新 y+1；最前面大版本号只有用户能改；AI 在 `dev` 提交时按规则同步改 `plugin.json` 与 `marketplace.json`。本次改动升 `0.2.0`。

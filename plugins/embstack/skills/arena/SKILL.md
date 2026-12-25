@@ -27,7 +27,7 @@ If a candidate produces no output, proceed with N-1 and note the dropout.
 
 ## Phase C: Cross-judge
 
-After all Phase B candidates complete, spawn one fresh judge as `embstack:design-reviewer`, which has no write tools, with the model and effort from the `评审子代理` line in `~/.claude/rules/embstack.md`. Prefer a model from another vendor. When only one vendor is available, label the verdict as a same-model check (`同模型自查`). If the judge cannot run, skip it and say so. While you read in Phase D, the judge scores each candidate, by path label, on each rubric criterion and recommends a base.
+After all Phase B candidates complete, spawn one fresh judge as `general-purpose` with a read-only brief (no writing, editing, or deleting files; `Bash` only for read-only commands), with the model and effort from the `方案与判断` line in `~/.claude/rules/embstack.md`. Prefer a model from another vendor. When only one vendor is available, label the verdict as a same-model check (`同模型自查`). If the judge cannot run, skip it and say so. While you read in Phase D, the judge scores each candidate, by path label, on each rubric criterion and recommends a base.
 
 ## Phase D: Pick a base
 

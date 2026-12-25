@@ -37,11 +37,11 @@
 | 用途 | `subagent_type` |
 | --- | --- |
 | 实施、测试 | `embstack:embedded-agent` |
-| 方案评审、日志自查等只读评审 | `embstack:design-reviewer`（没有写文件的工具） |
+| 只读评审（`arena` 交叉裁判、`interrogate` 对抗者、日志自查） | `general-purpose` 加只读 brief（brief 写明不改文件，`Bash` 只做只读命令） |
 | 只读搜索 | `Explore` |
 | 其他 | `general-purpose` |
 
-- 模型和 effort 读 `~/.claude/rules/embstack.md` 的角色行（实施子代理、调研子代理、评审子代理、方案与判断）。值是 `inherit`、角色行缺失或文件不存在时，省略 `model`。
+- 模型和 effort 读 `~/.claude/rules/embstack.md` 的角色行（实施子代理、调研子代理、方案与判断）。值是 `inherit`、角色行缺失或文件不存在时，省略 `model`。
 - 只传 `Agent` 工具 schema 里有的字段和允许的值。schema 没有 `effort` 就不传。
 - 每次派出时告诉用户 model 和 effort。只有同一家供应商的模型可用时，评审结论标注“同模型自查”。
 - 子代理默认在后台运行，结束后会通知。每个任务派一个全新的子代理。
@@ -78,7 +78,7 @@
 ## 权限模式
 
 - 计划模式（plan）不允许写文件，方案落盘会失败。开始设计前先切到允许写文件的模式。
-- `-p` 模式没有 `AskUserQuestion`，改用纯文本编号问题。
+- 提问默认直接在对话正文给纯文本编号问题，不主动调用 `AskUserQuestion`；只有用户明确要求用弹窗时才用（`-p` 模式没有该工具，自然走纯文本）。
 
 ## 路径
 
@@ -99,7 +99,7 @@
 | 技能里的写法 | 在 Claude Code 里 |
 | --- | --- |
 | `Task` | `Agent` |
-| `AskQuestion` | `AskUserQuestion`；不可用时用纯文本编号问题 |
+| `AskQuestion` | `AskUserQuestion`；默认用纯文本编号问题，仅用户明确要求时用弹窗 |
 | 开 todolist | 会话提供待办工具就用它，否则在回复里维护清单 |
 | `generalPurpose` | `general-purpose` |
 | `readonly: true` | `Explore`。它仍有 `Bash`，brief 里写明不改文件，事后看 `git status` |
