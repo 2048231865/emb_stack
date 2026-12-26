@@ -744,17 +744,23 @@ class HarnessTests(StaticCheckTestBase):
         self.assertIn("`pstack`", errors)
         self.assertIn("`~/.gemini/config/skills/`", errors)
 
-    def test_installed_plugin_directory_checks_without_repo_files(self):
-        installed = self.tmp / "installed" / "embstack"
-        shutil.copytree(self.plugin, installed, ignore=shutil.ignore_patterns("__pycache__"))
-        self.assertFalse(sc.is_repo_layout(installed))
-        r = sc.check_plugin(installed)
-        self.assertTrue(r.ok, r.errors)
-        # 脚本从已安装目录运行时，默认根是这个插件目录
-        script = installed / "scripts" / "static_check.py"
-        proc = subprocess.run([sys.executable, str(script), "--json"], capture_output=True, text=True,
-                              encoding="utf-8", cwd=str(self.tmp))
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+    def test_self_check_in_real_install_layouts(self):
+        # Antigravity 的安装目录和仓库布局同名；Claude Code、Codex 的缓存用版本号命名
+        for rel in ("config/plugins/embstack", "plugins/cache/embstack/embstack/0.4.0"):
+            with self.subTest(layout=rel):
+                installed = self.tmp / "home" / rel
+                shutil.copytree(self.plugin, installed)
+                proc = subprocess.run([sys.executable, str(installed / "scripts" / "static_check.py"), "--json"],
+                                      capture_output=True, text=True, encoding="utf-8", cwd=str(self.tmp))
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        # 在仓库里运行时仍查仓库级文件
+        (self.repo / "LICENSE").write_text("MIT\n", encoding="utf-8")
+        script = self.plugin / "scripts" / "static_check.py"
+        run = lambda: subprocess.run([sys.executable, str(script)], capture_output=True, text=True,  # noqa: E731
+                                     encoding="utf-8", cwd=str(self.tmp))
+        self.assertEqual(run().returncode, 0)
+        (self.repo / "LICENSE").unlink()
+        self.assertIn("LICENSE", run().stdout)
 
     def test_missing_manifest(self):
         (self.plugin / ".antigravity-plugin" / "plugin.json").unlink()

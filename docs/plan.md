@@ -1,6 +1,6 @@
 # emb_stack 完整方案
 
-- 状态：v24，在 v23 上增加 Codex 适配层（见 12.8；版本 0.4.0；CLI 已实测，App 待用户实测）。v23，在 v22 上把 cli-dispatch 精简后随插件分发（见 12.5；版本 0.3.1）。v22，在 v21 上增加多 harness 结构并适配 Antigravity（见第 12 节；CLI 已实测，App 待用户实测）。v21：方案阶段去掉独立评审子代理，改为“问清楚、查实证、做原型、比方案、主代理自检”；提问默认纯文本编号问题；版本号规则 `0.x.y`。收敛后实施
+- 状态：v24，在 v23 上增加 Codex 适配层（见 12.8；版本 0.4.1；CLI 已实测，App 待用户实测）。v23，在 v22 上把 cli-dispatch 精简后随插件分发（见 12.5；版本 0.3.1）。v22，在 v21 上增加多 harness 结构并适配 Antigravity（见第 12 节；CLI 已实测，App 待用户实测）。v21：方案阶段去掉独立评审子代理，改为“问清楚、查实证、做原型、比方案、主代理自检”；提问默认纯文本编号问题；版本号规则 `0.x.y`。收敛后实施
 - 更新日期：2026-12-26
 - 说明：本文件是方案讨论稿，供上下文压缩后恢复细节；用户拍板的决定已并入正文。
 
@@ -516,7 +516,7 @@ harness 指运行插件的宿主工具：Claude Code、Antigravity、Codex。
 
 ### 12.8 Codex 适配（v24）
 
-**实测事实**（2026-12-26，`codex-cli` 0.179.0，Windows，临时 `CODEX_HOME`，没动用户的 `~/.codex`）：
+**实测事实**（2026-12-26，`codex-cli` 0.179.0，守卫与角色在 0.180.0 上复测，Windows，临时 `CODEX_HOME`，没动用户的 `~/.codex`）：
 
 - 仓库现有的 `.claude-plugin/marketplace.json` 可直接用：`codex plugin marketplace add <仓库>`，再 `codex plugin add embstack@embstack`。同时有几份清单时用 `.codex-plugin/plugin.json`；它的 `hooks` 字段会顶替默认的 `hooks/hooks.json`。
 - hook 命令在 Windows 上由 PowerShell 执行，`${PLUGIN_ROOT}` 由 Codex 展开，工作目录是会话目录。PowerShell 5.1 不支持 `||`，所以 Windows 命令单独写在 `commandWindows`。

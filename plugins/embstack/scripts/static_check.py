@@ -1134,13 +1134,18 @@ def render(result: Result, as_json: bool) -> str:
 
 
 def default_repo_root() -> Path:
-    here = Path(__file__).resolve()
-    # <repo>/plugins/embstack/scripts/static_check.py
-    if here.parent.name == "scripts" and here.parent.parent.name == PLUGIN_DIR_NAME:
-        if here.parent.parent.parent.name == "plugins":
-            return here.parent.parent.parent.parent
-        return here.parent.parent  # 单独装好的插件目录
-    return Path.cwd()
+    """仓库里返回仓库根，装好的插件返回插件目录。
+
+    安装目录的名字不固定：Antigravity 是 config/plugins/embstack，和仓库布局同名；
+    Claude Code 与 Codex 的缓存用版本号命名。所以看有没有仓库级文件，不看目录名。
+    """
+    plugin = Path(__file__).resolve().parent.parent
+    if not (plugin / "skills").is_dir():
+        return Path.cwd()
+    repo = plugin.parent.parent
+    if is_repo_layout(repo) and any((repo / rel).is_file() for rel in REQUIRED_REPO_FILES):
+        return repo
+    return plugin
 
 
 def main(argv: list[str] | None = None) -> int:
