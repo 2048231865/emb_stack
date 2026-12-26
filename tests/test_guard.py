@@ -19,6 +19,7 @@ GUARD_PY = HOOKS_DIR / "guard_debug_tools.py"
 
 sys.path.insert(0, str(HOOKS_DIR))
 import guard_antigravity as ga  # noqa: E402
+import guard_codex as gc  # noqa: E402
 import guard_debug_tools as gdt  # noqa: E402
 
 BASH = shutil.which("bash")
@@ -801,6 +802,7 @@ class AntigravityTests(GuardTestBase):
         broken = self.dir / "hooks"
         broken.mkdir()
         shutil.copy(HOOKS_DIR / "guard_antigravity.py", broken)
+        shutil.copy(HOOKS_DIR / "guard_fallback.py", broken)
         (broken / "guard_debug_tools.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
         script = broken / "guard_antigravity.py"
         self.assertEqual(self.hook(json.dumps(self.run_cmd("openocd -f x")), script)["decision"], "deny")
@@ -817,6 +819,86 @@ class AntigravityTests(GuardTestBase):
         for name in ("run_command", "call_mcp_tool"):
             self.assertIn(name, entry["matcher"].split("|"))
         self.assertIn("hooks/guard_antigravity.py", entry["hooks"][0]["command"])
+
+
+class CodexTests(GuardTestBase):
+    """Codex 把 PowerShell 命令也报成 Bash；入口总是退出码 0，用标准输出回答。"""
+
+    def reason(self, payload, windows=True, env=None):
+        return gc.evaluate(payload, env=env or {}, windows=windows)
+
+    def hook(self, stdin: str, script: Path | None = None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTIGRAVITY", "CODEX"))}
+        r = subprocess.run([sys.executable, str(script or HOOKS_DIR / "guard_codex.py")],
+                           input=stdin.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=env, cwd=str(self.root), timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        out = r.stdout.decode("ascii")
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else None
+
+    def pre(self, command, **kw):
+        return json.dumps({**self.bash_payload(command, **kw), "hook_event_name": "PreToolUse"})
+
+    def test_powershell_command_reported_as_bash(self):
+        self.add_session("s1")
+        for cmd in ("openocd -f x", '& "openocd" -f x', "Start-Process openocd -ArgumentList '-f x'"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("run_tool", self.reason(self.bash_payload(cmd)))
+        for cmd in ("Get-Content -Encoding utf8 openocd.log", "cmake --build build", "$env:CODEX_SESSION_ID"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.reason(self.bash_payload(cmd)))
+        self.assertTrue(self.reason(self.bash_payload("FOO=1 openocd -f x"), windows=False))
+
+    def test_mcp(self):
+        self.add_session("s1")
+        self.assertTrue(self.reason(self.mcp_payload("mcp__hpm_sdk_ctl__openocd_flash")))
+        self.assertTrue(self.reason(self.mcp_payload("mcp__hpm_sdk_ctl__openocd.flash")))
+        self.assertIsNone(self.reason(self.mcp_payload("mcp__hpm_sdk_ctl__device_list")))
+        # 白名单是在 Claude Code 里写的，服务名前缀不同
+        self.add_verify(data={"mcp_readonly": [{"tool": "mcp__plugin_x__mfg_get", "reason": "只查询"}]})
+        self.assertIsNone(self.reason(self.mcp_payload("mcp__hpm_mfg_tool_ctl__mfg_get")))
+        self.assertTrue(self.reason(self.mcp_payload("mcp__hpm_mfg_tool_ctl__mfg_doctor")))
+
+    def test_scope(self):
+        self.assertIsNone(self.reason(self.bash_payload("openocd -f x")))
+        self.add_session("other")
+        self.assertIsNone(self.reason(self.bash_payload("openocd -f x")))
+
+    def test_hook_protocol(self):
+        self.add_session("s1")
+        out = self.hook(self.pre("openocd -f x"))
+        self.assertEqual((out["hookEventName"], out["permissionDecision"]), ("PreToolUse", "deny"))
+        self.assertIn("run_tool", out["permissionDecisionReason"])
+        self.assertIsNone(self.hook(self.pre("git status")))
+
+    def test_compact_reminder(self):
+        self.add_session("s1")
+        payload = {"hook_event_name": "SessionStart", "source": "compact", "session_id": "s1", "cwd": str(self.root)}
+        out = self.hook(json.dumps(payload))
+        self.assertEqual(out["hookEventName"], "SessionStart")
+        self.assertIn("plan.md", out["additionalContext"])
+        self.assertIsNone(self.hook(json.dumps({**payload, "session_id": "other"})))
+
+    def test_failures_still_answer(self):
+        broken = self.dir / "hooks"
+        broken.mkdir()
+        for name in ("guard_codex.py", "guard_fallback.py"):
+            shutil.copy(HOOKS_DIR / name, broken)
+        (broken / "guard_debug_tools.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+        script = broken / "guard_codex.py"
+        self.assertEqual(self.hook(self.pre("openocd -f x"), script)["permissionDecision"], "deny")
+        self.assertIsNone(self.hook(self.pre("git status"), script))
+        self.assertEqual(self.hook("not json openocd -f x")["permissionDecision"], "deny")
+        self.assertIsNone(self.hook("not json"))
+
+    def test_registration(self):
+        hooks = json.loads((PLUGIN_ROOT / "harness" / "codex" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        for event in ("PreToolUse", "SessionStart"):
+            handler = hooks[event][0]["hooks"][0]
+            # Windows 上由 PowerShell 5.1 执行，它不认 ||
+            self.assertNotIn("||", handler["commandWindows"])
+            for key in ("command", "commandWindows"):
+                self.assertIn("${PLUGIN_ROOT}/hooks/guard_codex.py", handler[key])
 
 
 if __name__ == "__main__":

@@ -5,13 +5,14 @@
   1. 本脚本就在 embstack 插件的 scripts/ 下：返回该插件根。同一台机器可能给多个
      harness 各装了一份，正在运行的这份才是当前版本。指定了 --config-dir 时跳过；
   2. 在 Antigravity 里运行（ANTIGRAVITY_AGENT，且不在 Claude Code 里）：
-     ~/.gemini/config/plugins/embstack；
+     ~/.gemini/config/plugins/embstack；在 Codex 里运行（CODEX_THREAD_ID，且不在
+     Claude Code 里）：CODEX_HOME（或 ~/.codex）下的 plugins/cache，布局同第 4 步；
   3. CLAUDE_CONFIG_DIR（或 ~/.claude）下的 plugins/installed_plugins.json：
      "plugins" 中键以 embstack@ 开头的插件条目，取其 installPath；
   4. 缓存目录：<config>/plugins/cache/<marketplace>/embstack/<version> 或
      <config>/plugins/cache/embstack/<version>（含 .claude-plugin/plugin.json）；
   5. 环境变量 CLAUDE_PLUGIN_ROOT（若指向有效插件根）；
-  6. ~/.gemini/config/plugins/embstack（未指定 --config-dir 时）；
+  6. Antigravity、Codex 的安装目录（未指定 --config-dir 时）；
   7. 本脚本所在位置的上两级。
 第 2-6 步给复制到别处的副本用（verify-<target>/scripts/、个人入口技能）。
 
@@ -50,7 +51,7 @@ def is_plugin_root(path) -> bool:
 
 def is_embstack_root(path: Path) -> bool:
     """清单里写明是 embstack，避免把副本所在的目录误认成插件根。"""
-    for rel in (".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json"):
+    for rel in (".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json", ".codex-plugin/plugin.json"):
         try:
             if json.loads((path / rel).read_text(encoding="utf-8-sig")).get("name") == "embstack":
                 return True
@@ -61,6 +62,10 @@ def is_embstack_root(path: Path) -> bool:
 
 def antigravity_install() -> Path:
     return Path.home() / ".gemini" / "config" / "plugins" / "embstack"
+
+
+def codex_install():
+    return from_cache(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().absolute())
 
 
 def _plugin_name_matches(key: str) -> bool:
@@ -145,6 +150,10 @@ def resolve(config_dir: Path | None = None):
             return str(here), "script_location"
         if os.environ.get("ANTIGRAVITY_AGENT") and not os.environ.get("CLAUDECODE") and is_embstack_root(agy):
             return str(agy.absolute()), "antigravity"
+        if os.environ.get("CODEX_THREAD_ID") and not os.environ.get("CLAUDECODE"):
+            found = codex_install()
+            if found:
+                return found, "codex"
     cfg = default_config_dir(config_dir)
     src = from_installed_plugins(cfg)
     if src:
@@ -157,6 +166,10 @@ def resolve(config_dir: Path | None = None):
         return str(Path(env_root).absolute()), "env"
     if not config_dir and is_embstack_root(agy):
         return str(agy.absolute()), "antigravity"
+    if not config_dir:
+        found = codex_install()
+        if found:
+            return found, "codex"
     if is_plugin_root(here):
         return str(here), "script_location"
     return None, "not_found"
@@ -182,7 +195,7 @@ def main(argv=None) -> int:
     elif root:
         print(root)
     else:
-        print("embstack: 找不到插件根（脚本位置、Claude Code 与 Antigravity 的安装目录均未找到）",
+        print("embstack: 找不到插件根（脚本位置和 Claude Code、Antigravity、Codex 的安装目录均未找到）",
               file=sys.stderr)
     return 0 if root else 1
 

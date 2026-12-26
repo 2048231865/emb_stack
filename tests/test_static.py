@@ -730,6 +730,14 @@ class HarnessTests(StaticCheckTestBase):
         self.replace("docs/harness/antigravity.md", "AskUserQuestion", "XX")
         self.assertIn("`AskUserQuestion`，对照表里没有对应行", self.errors())
 
+    def test_codex_layer(self):
+        self.replace("skills/tdd/agents/openai.yaml", "false", "true")
+        self.assertIn("skills/tdd/agents/openai.yaml", self.errors())
+        self.replace(".codex-plugin/plugin.json", "./harness/codex/hooks.json", "./hooks/hooks.json")
+        self.assertIn("hooks 必须指向", self.errors())
+        self.replace("docs/harness/codex.md", "## setup 差异", "## 别的")
+        self.assertIn("setup 差异", self.errors())
+
     def test_cli_dispatch_doc_guard(self):
         self.replace("harness/antigravity/cli-dispatch/SKILL.md", "## 约束", "参考 /pstack:arena 与 ~/.gemini/config/skills/cli-dispatch\n\n## 约束")
         errors = self.errors()

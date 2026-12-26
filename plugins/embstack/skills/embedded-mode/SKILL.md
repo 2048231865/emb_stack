@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 ## 启动检查（每次都做，先于任何动作）
 
-1. 创建/维护 `.agents/.gitignore`（内容：`/contracts/`、`/evidence/`、`/local/`、`/plans/*/drafts/`、`/plans/*/research/`、`/plans/*/preview/`、`/plans/*/changes.md`），写本会话标记 `.agents/local/sessions/<session_id>.json`（JSON 字段固定为 `session_id`、`project_root`、`slug`、`updated_at`，键名不要改，压缩提醒 hook 和守卫按这些键读取；`session_id` 取环境变量 `CLAUDE_CODE_SESSION_ID`，Antigravity 里取 `ANTIGRAVITY_ROOT_CONVERSATION_ID`，拿不到写 `unknown` 并说明）。交接进来时 slug 已经给定，直接写进标记，不再问用户。
+1. 创建/维护 `.agents/.gitignore`（内容：`/contracts/`、`/evidence/`、`/local/`、`/plans/*/drafts/`、`/plans/*/research/`、`/plans/*/preview/`、`/plans/*/changes.md`），写本会话标记 `.agents/local/sessions/<session_id>.json`（JSON 字段固定为 `session_id`、`project_root`、`slug`、`updated_at`，键名不要改，压缩提醒 hook 和守卫按这些键读取；`session_id` 取环境变量 `CLAUDE_CODE_SESSION_ID`（其他 harness 的变量名见 harness 说明的“会话标记”），拿不到写 `unknown` 并说明）。交接进来时 slug 已经给定，直接写进标记，不再问用户。
 2. 枚举 `.agents/plans/*/state.json`，按状态路由：
    - `approved` / `executing` 且 `plan.md` 哈希与 `plan_sha256` 匹配 → 进入执行（`approved` 先写 `state.json` 为 `executing` 并提交，这是门禁点）。
    - `approved` / `executing` 但哈希不匹配 → 停下，请用户重新批准或回滚；这一条优先于 safety 哈希检查。
@@ -23,7 +23,7 @@ disable-model-invocation: true
 5. 克隆/换机后 state 是 `approved`/`executing` 但本机无合同（`.agents/contracts/active/<slug>.json`）：`hardware` 目标暂停、软件工作继续，口头重新授权后用 `run_tool.py --create --slug <slug> --approval-words "<用户授权原话摘要>"` 生成合同；`software` 目标本来不需要合同，继续。
 6. 当前若是 plan 权限模式，请用户切到允许写文件的模式再继续。
 
-角色模型/effort 读 `~/.claude/rules/embstack.md`；文件或对应角色缺失时用本文件与 `worker.md` 的默认值。`inherit` 表示省略 model。effort 只在工具 schema 提供时传。Antigravity 里角色行还可以写成 `<后端>:<模型>`，派法见 harness 说明。
+角色模型/effort 读 `~/.claude/rules/embstack.md`；文件或对应角色缺失时用本文件与 `worker.md` 的默认值。`inherit` 表示省略 model。effort 只在工具 schema 提供时传。其他 harness 的角色行写法和派法见 harness 说明的“子代理”。
 
 ## 执行阶段怎么走
 

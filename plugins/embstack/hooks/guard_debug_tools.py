@@ -64,6 +64,7 @@ MAX_DEPTH = 8
 SESSION_ENV_VARS = (
     "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID",
     "ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID",
+    "CODEX_SESSION_ID",
 )
 
 # ---------------------------------------------------------------------------
@@ -1448,7 +1449,7 @@ def evaluate_mcp(tool_name: str, root: Path, *, match_short: bool = False) -> De
 # ---------------------------------------------------------------------------
 
 
-def evaluate_payload(payload, *, cwd=None, plugin_root=None, env=None):
+def evaluate_payload(payload, *, cwd=None, plugin_root=None, env=None, match_short=False):
     if not isinstance(payload, dict):
         return Decision(3, "hook payload is not a JSON object")
     env = os.environ if env is None else env
@@ -1473,7 +1474,7 @@ def evaluate_payload(payload, *, cwd=None, plugin_root=None, env=None):
                                 shell="powershell" if tool_name == "PowerShell" else "bash")
 
     if tool_name.startswith("mcp__"):
-        return evaluate_mcp(tool_name, root)
+        return evaluate_mcp(tool_name, root, match_short=match_short)
 
     return ALLOW
 

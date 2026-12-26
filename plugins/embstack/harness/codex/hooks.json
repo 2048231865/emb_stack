@@ -1,0 +1,30 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$|^mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/hooks/guard_codex.py\" || python \"${PLUGIN_ROOT}/hooks/guard_codex.py\"",
+            "commandWindows": "python \"${PLUGIN_ROOT}/hooks/guard_codex.py\"; if ($LASTEXITCODE -ne 0) { py -3 \"${PLUGIN_ROOT}/hooks/guard_codex.py\" }; if ($LASTEXITCODE -ne 0) { exit 1 }",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "^compact$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/hooks/guard_codex.py\" || python \"${PLUGIN_ROOT}/hooks/guard_codex.py\"",
+            "commandWindows": "python \"${PLUGIN_ROOT}/hooks/guard_codex.py\"; if ($LASTEXITCODE -ne 0) { py -3 \"${PLUGIN_ROOT}/hooks/guard_codex.py\" }; if ($LASTEXITCODE -ne 0) { exit 1 }",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

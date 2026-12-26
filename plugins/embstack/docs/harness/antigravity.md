@@ -78,6 +78,13 @@ Linux 用 `echo $ANTIGRAVITY_ROOT_CONVERSATION_ID`。必须取带 `ROOT` 的那�
 - 拦不住的情况：没有 Python、`run_workflow` 脚本里启动的程序、向已经打开的终端写输入。守卫只防误操作，不是安全边界。
 - 没有上下文压缩提醒。上下文被压缩后，先重读当前方案的 `plan.md`、`state.json` 和正在用的技能文件，再继续。
 
+## setup 差异
+
+- 规则写到 `~/.gemini/config/rules/embstack.md`，备份在 `~/.gemini/config/embstack-backup/`。`setup_rules.py` 的每个子命令都加 `--harness antigravity`，`rules_content` 照常不带头部，脚本会自动加上让规则始终生效的头部。
+- 冲突检查的对象是 `~/.gemini/config/rules/` 下的其他规则、`~/.gemini/GEMINI.md`、项目 `AGENTS.md`。
+- 没有 `settings.json` 放行项，跳过“可选设置”，不写 `settings_allow`。
+- 角色行的值写 `inherit` 或 `<后端>:<模型> / effort=<档位>`，派法见“子代理”。规则第 3 节开头补一句：“`<后端>:<模型>` 经外部 CLI 派出，后端是 `codex`、`claude`、`agy`；这类子代理不做板级动作。”用户已有的规则里写了各角色用什么模型，就拿来预填。
+
 ## 自检
 
 ```

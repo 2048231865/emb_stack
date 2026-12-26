@@ -1002,8 +1002,9 @@ def create_contract(ctx: Ctx, slug: str, target: str, target_kind: str, approval
 # ---------------------------------------------------------------------------
 
 
-# Antigravity 的子代理有自己的会话 ID，ROOT 指向主会话，和会话标记对应的是 ROOT。
-SESSION_ENV_VARS = ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID")
+# 会话标记对应主会话。Antigravity 的 ROOT、Codex 的 SESSION 在子代理里仍指向主会话
+# （ANTIGRAVITY_CONVERSATION_ID、CODEX_THREAD_ID 则是子代理自己的）。
+SESSION_ENV_VARS = ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID", "CODEX_SESSION_ID")
 
 
 def look_like_session_id(val) -> bool:

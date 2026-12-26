@@ -3,8 +3,12 @@
 
 配置目录：--config-dir DIR > 环境 CLAUDE_CONFIG_DIR > ~/.claude。
 --harness antigravity：默认配置目录改为 ~/.gemini/config；写入时自动加 `trigger: always_on`
-头部（没有合法 trigger 的规则会被静默丢弃）；不支持 settings_allow。apply、remove
-也要带同样的 --harness，否则找不到待执行记录。
+头部（没有合法 trigger 的规则会被静默丢弃）；不支持 settings_allow。
+--harness codex：默认配置目录改为 CODEX_HOME 或 ~/.codex；规则写进 AGENTS.md 里
+embstack:begin 与 embstack:end 两个标记之间，其余内容不动；同时生成实施子代理的角色文件
+agents/embstack-embedded-agent.toml（列在 extra_files 里）；不支持 settings_allow。
+conflict_edits 可以指向 AGENTS.md 本身，只作用于标记以外的内容，差异并进 rules_diff。
+apply、remove 要带和 preview 同样的 --harness，否则找不到待执行记录。
 落点：<config_dir>/rules/embstack.md；备份：<config_dir>/embstack-backup/<plan_id>/（绝不落在 rules/ 下）。
 
 子命令（接口约定，供 setup-embstack 技能调用）：
@@ -19,6 +23,7 @@
                   "settings_allow": ["Edit(.agents/plans/**)"]}
       stdout JSON：{plan_id, backup_dir, rules_path, rules_changed, rules_diff,
                     settings:{path, added, diff}, file_edits:[{path, diff}],
+                    extra_files:[{path, changed, diff}],
                     conflict_candidates, warnings}
   apply --plan-id <id> [--config-dir DIR]
       校验 pending 存在、目标文件 sha256 与预览一致、每个 edit 的 find 恰好出现一次；
@@ -29,7 +34,8 @@
   commit --plan-id <id> [--config-dir DIR]
       兼容别名，行为与 apply 完全一致（新文档统一用 apply）。
   remove [--config-dir DIR]
-      删除 embstack.md；stdout JSON 列出 apply 留下的 backups 与可回退文件清单。
+      删除 embstack.md（codex：删除 AGENTS.md 里的 embstack 段和角色文件）；
+      stdout JSON 列出 apply 留下的 backups 与可回退文件清单。
 
 退出码：0 成功；2 用法/环境错误；3 校验失败需重新 preview。
 """
@@ -71,9 +77,16 @@ def now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-HARNESSES = ("claude-code", "antigravity")
+HARNESSES = ("claude-code", "antigravity", "codex")
 ANTIGRAVITY_FRONTMATTER = "---\ntrigger: always_on\n---\n\n"
 ANTIGRAVITY_RULE_MAX_BYTES = 24000
+CODEX_DOC_MAX_BYTES = 32768  # project_doc_max_bytes 的默认值
+CODEX_BEGIN = "<!-- embstack:begin 由 /embstack:setup-embstack 管理；重跑会覆盖到 embstack:end 为止的内容 -->"
+CODEX_END = "<!-- embstack:end -->"
+CODEX_BLOCK_RE = re.compile(r"<!-- embstack:begin\b[^\n]*?-->.*?<!-- embstack:end -->(?:\r?\n)?", re.S)
+CODEX_ROLE_NAME = "embstack_embedded"
+CODEX_ROLE_MARK = "# embstack:role "
+AGENT_SOURCE = Path(__file__).resolve().parent.parent / "harness" / "claude-code" / "agents" / "embedded-agent.md"
 
 
 def resolve_config_dir(arg=None, harness: str = "claude-code") -> Path:
@@ -81,14 +94,55 @@ def resolve_config_dir(arg=None, harness: str = "claude-code") -> Path:
         return Path(arg).expanduser().absolute()
     if harness == "antigravity":
         return (Path.home() / ".gemini" / "config").absolute()
+    if harness == "codex":
+        return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().absolute()
     env = os.environ.get("CLAUDE_CONFIG_DIR")
     if env:
         return Path(env).expanduser().absolute()
     return (Path.home() / ".claude").absolute()
 
 
-def rules_path_of(config_dir: Path) -> Path:
+def rules_path_of(config_dir: Path, harness: str = "claude-code") -> Path:
+    if harness == "codex":
+        return config_dir / "AGENTS.md"
     return config_dir / "rules" / "embstack.md"
+
+
+def split_codex_block(text: str):
+    """把 AGENTS.md 拆成 (前文, embstack 段或 None, 后文)。标记不成对时抛 ValueError。"""
+    begins, ends = text.count("<!-- embstack:begin"), text.count(CODEX_END)
+    m = CODEX_BLOCK_RE.search(text)
+    if begins != ends or begins > 1 or (begins == 1 and m is None):
+        raise ValueError("AGENTS.md 里的 embstack:begin / embstack:end 标记不成对或有多段，请先手工修好")
+    if m is None:
+        return text, None, ""
+    return text[:m.start()], m.group(0), text[m.end():]
+
+
+def join_codex_block(before: str, had_block: bool, after: str, rules: str) -> str:
+    nl = "\r\n" if "\r\n" in before + after else "\n"
+    if before.strip("\ufeff") and not had_block:
+        before += (nl if before.endswith("\n") else nl * 2)
+    block = f"{CODEX_BEGIN}\n{rules.strip()}\n{CODEX_END}\n".replace("\r\n", "\n")
+    return before + block.replace("\n", nl) + after
+
+
+def codex_role_path(config_dir: Path) -> Path:
+    return config_dir / "agents" / "embstack-embedded-agent.toml"
+
+
+def codex_role_text() -> str:
+    """实施子代理的 Codex 角色文件，由 Claude Code 那份定义生成，避免多存一份正文。"""
+    text = AGENT_SOURCE.read_text(encoding="utf-8").replace("\r\n", "\n")
+    _, head, body = text.split("---\n", 2)
+    description = next(line.split(":", 1)[1].strip() for line in head.splitlines() if line.startswith("description:"))
+    body = body.strip()
+    if "'''" in body:
+        raise ValueError("子代理定义正文含有三个单引号，无法写成 TOML 字面字符串")
+    return (f"{CODEX_ROLE_MARK}由 /embstack:setup-embstack 生成；重跑该命令会覆盖本文件\n"
+            f'name = "{CODEX_ROLE_NAME}"\n'
+            f"description = {json.dumps(description, ensure_ascii=False)}\n"
+            f"developer_instructions = '''\n{body}\n'''\n")
 
 
 def backup_root_of(config_dir: Path) -> Path:
@@ -159,6 +213,8 @@ def _scan_text_file(path: Path, candidates: list) -> None:
         text = read_text(path)
     except OSError:
         return
+    # embstack 自己写的那段不算冲突；换成等量空行，行号不变。
+    text = CODEX_BLOCK_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
     count = 0
     for lineno, line in enumerate(text.splitlines()[:MAX_SCAN_LINES], start=1):
         stripped = line.strip()
@@ -226,6 +282,12 @@ def collect_conflict_candidates(config_dir: Path, project_dir: Path | None = Non
                 if (folder / name).is_file():
                     _scan_text_file(folder / name, candidates)
         return candidates, []
+    if harness == "codex":
+        for folder in (config_dir, proj):
+            for name in ("AGENTS.override.md", "AGENTS.md"):
+                if (folder / name).is_file():
+                    _scan_text_file(folder / name, candidates)
+        return candidates, []
     for claude_md in (config_dir / "CLAUDE.md",):
         if claude_md.is_file():
             _scan_text_file(claude_md, candidates)
@@ -244,12 +306,19 @@ def collect_conflict_candidates(config_dir: Path, project_dir: Path | None = Non
 
 def cmd_status(args) -> int:
     cfg = resolve_config_dir(args.config_dir, args.harness)
-    rp = rules_path_of(cfg)
+    rp = rules_path_of(cfg, args.harness)
     exists = rp.is_file()
     version = None
+    block = ""
+    if exists and args.harness == "codex":
+        try:
+            block = split_codex_block(read_text(rp))[1] or ""
+        except ValueError as exc:
+            print(f"setup_rules status: {exc}", file=sys.stderr)
+        exists = bool(block)
     if exists:
         try:
-            head = "\n".join(read_text(rp).splitlines()[:6])  # Antigravity 的文件前面有头部
+            head = "\n".join((block or read_text(rp)).splitlines()[:6])  # Antigravity 的文件前面有头部
             m = RULES_VERSION_RE.search(head)
             version = m.group(1) if m else None
         except OSError:
@@ -346,6 +415,10 @@ def _invalidate_all_pending(backup_root: Path) -> None:
                     pass
 
 
+def _same_path(a, b) -> bool:
+    return os.path.normcase(str((Path.cwd() / Path(a).expanduser()).absolute())) == os.path.normcase(str(b))
+
+
 def cmd_preview(args) -> int:
     cfg = resolve_config_dir(args.config_dir, args.harness)
     spec_path = Path(args.spec)
@@ -354,13 +427,25 @@ def cmd_preview(args) -> int:
     except ValueError as exc:
         print(f"setup_rules preview: {exc}", file=sys.stderr)
         return 2
-    if args.harness == "antigravity" and spec["settings_allow"]:
-        print("setup_rules preview: antigravity 没有对应的 settings.json 放行项，请去掉 settings_allow", file=sys.stderr)
+    codex = args.harness == "codex"
+    if args.harness != "claude-code" and spec["settings_allow"]:
+        print(f"setup_rules preview: {args.harness} 没有对应的 settings.json 放行项，请去掉 settings_allow", file=sys.stderr)
         return 2
-    rp = rules_path_of(cfg)
+    rp = rules_path_of(cfg, args.harness)
     rules_dir = rp.parent
     backup_root = backup_root_of(cfg)
-    if is_within(backup_root, rules_dir):
+    codex_parts = None
+    if codex:
+        try:
+            old = rp.read_bytes().decode("utf-8") if rp.is_file() else ""
+            codex_parts = split_codex_block(old)
+        except UnicodeDecodeError:
+            print(f"setup_rules preview: {rp} 不是 UTF-8 编码，请先转换再重试", file=sys.stderr)
+            return 3
+        except ValueError as exc:
+            print(f"setup_rules preview: {exc}", file=sys.stderr)
+            return 3
+    elif is_within(backup_root, rules_dir):
         print("setup_rules preview: 备份目录不能位于 rules/ 下", file=sys.stderr)
         return 2
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -391,7 +476,7 @@ def cmd_preview(args) -> int:
         return existed, sha
 
     # --- rules ---
-    rules_existed, rules_sha = backup_target(rp, "embstack.md")
+    rules_existed, rules_sha = backup_target(rp, rp.name)
     old_rules = read_text(rp) if rules_existed else ""
     new_rules = spec["rules_content"]
     if args.harness == "antigravity":
@@ -399,8 +484,40 @@ def cmd_preview(args) -> int:
         size = len(new_rules.encode("utf-8"))
         if size > ANTIGRAVITY_RULE_MAX_BYTES:
             warnings.append(f"规则文件 {size} 字节，超过 Antigravity 单文件上限 {ANTIGRAVITY_RULE_MAX_BYTES}，超出部分会被截断，请精简")
+    if codex:
+        before, block, after = codex_parts
+        for i, e in enumerate(spec["conflict_edits"]):
+            if not _same_path(e["path"], rp):
+                continue
+            count = before.count(e["find"]) + after.count(e["find"])
+            if count != 1:
+                print(f"setup_rules preview: conflict_edits[{i}] 的 find 在 {rp} 的 embstack 段以外出现 {count} 次（必须恰好 1 次）",
+                      file=sys.stderr)
+                return 3
+            before, after = before.replace(e["find"], e["replace"]), after.replace(e["find"], e["replace"])
+        spec["conflict_edits"] = [e for e in spec["conflict_edits"] if not _same_path(e["path"], rp)]
+        new_rules = join_codex_block(before, block is not None, after, new_rules)
+        size = len(new_rules.encode("utf-8"))
+        if size > CODEX_DOC_MAX_BYTES:
+            warnings.append(f"AGENTS.md 共 {size} 字节，超过 Codex 默认上限 {CODEX_DOC_MAX_BYTES}，超出部分可能被截断，请精简")
+        if (cfg / "AGENTS.override.md").is_file():
+            warnings.append(f"{cfg / 'AGENTS.override.md'} 存在，Codex 会改读它而忽略 AGENTS.md，写入的规则不会生效")
     rules_changed = (not rules_existed) or (old_rules != new_rules)
     rules_diff = unified_diff(old_rules, new_rules, str(rp) + ("" if rules_existed else " (new)"), str(rp))
+
+    # --- extra files ---
+    extra_out = []
+    pending_extra = []
+    if codex:
+        role_path = codex_role_path(cfg)
+        role_new = codex_role_text()
+        existed, sha = backup_target(role_path, role_path.name)
+        role_old = read_text(role_path) if existed else ""
+        extra_out.append({"path": str(role_path), "changed": role_old != role_new,
+                          "diff": unified_diff(role_old, role_new, str(role_path) + ("" if existed else " (new)"),
+                                               str(role_path))})
+        pending_extra.append({"path": str(role_path), "existed": existed, "sha256_before": sha,
+                              "new_content": role_new})
 
     # --- conflict edits ---
     file_edits = []
@@ -481,6 +598,7 @@ def cmd_preview(args) -> int:
         "rules": {"path": str(rp), "existed": rules_existed, "sha256_before": rules_sha,
                   "new_content": new_rules, "changed": rules_changed},
         "edits": pending_edits,
+        "extra_files": pending_extra,
         "settings": pending_settings,
         "backups": backups,
     }
@@ -506,6 +624,7 @@ def cmd_preview(args) -> int:
         "settings": settings_out,
         "file_edits": [{"path": fe["path"], "diff": fe["diff"], "reason": fe["reason"]}
                        for fe in file_edits],
+        "extra_files": extra_out,
         "conflict_candidates": candidates,
         "warnings": warnings,
     }
@@ -547,20 +666,23 @@ def cmd_commit(args) -> int:
     rules_sha_before = pending["rules"].get("sha256_before")
 
     # ---------- 第一阶段：全部校验，不改任何文件 ----------
-    if is_within(backup_root, rp.parent):
+    if args.harness != "codex" and is_within(backup_root, rp.parent):
         return _fail_commit(backup_dir, plan_id, "备份目录不能位于 rules/ 下")
     if not rp.is_file():
         if rules_existed:
             return _fail_commit(backup_dir, plan_id,
-                                f"embstack.md 在预览后被删除：{rp}；差异已变化，请重新 preview")
+                                f"{rp.name} 在预览后被删除：{rp}；差异已变化，请重新 preview")
     else:
         if not rules_existed:
             return _fail_commit(backup_dir, plan_id,
-                                f"embstack.md 在预览后被创建：{rp}；差异已变化，请重新 preview")
+                                f"{rp.name} 在预览后被创建：{rp}；差异已变化，请重新 preview")
         cur = sha256_file_or_none(rp)
         if cur != rules_sha_before:
             return _fail_commit(backup_dir, plan_id,
-                                "embstack.md 在预览后被修改：差异已变化，请重新 preview")
+                                f"{rp.name} 在预览后被修改：差异已变化，请重新 preview")
+    for x in pending.get("extra_files") or []:
+        if sha256_file_or_none(Path(x["path"])) != x.get("sha256_before"):
+            return _fail_commit(backup_dir, plan_id, f"{x['path']} 在预览后已变化，请重新 preview")
 
     edits_plan = []
     for i, e in enumerate(pending.get("edits") or []):
@@ -614,6 +736,11 @@ def cmd_commit(args) -> int:
     atomic_write_text(rp, new_rules)
     writes.append({"path": str(rp), "kind": "rules", "sha256_before": before,
                    "sha256_after": sha256_file_or_none(rp)})
+    for x in pending.get("extra_files") or []:
+        target = Path(x["path"])
+        atomic_write_text(target, x["new_content"])
+        writes.append({"path": str(target), "kind": "extra_file", "sha256_before": x.get("sha256_before"),
+                       "sha256_after": sha256_file_or_none(target)})
     for item in edits_plan:
         target = item["path"]
         before = sha256_file_or_none(target)
@@ -657,11 +784,38 @@ def cmd_commit(args) -> int:
     return 0
 
 
-def cmd_remove(args) -> int:
-    cfg = resolve_config_dir(args.config_dir, args.harness)
-    rp = rules_path_of(cfg)
+def _remove_codex(cfg: Path, rp: Path) -> bool:
+    """只删 embstack 写入的那一段和角色文件，AGENTS.md 其余内容原样保留。"""
     removed = False
     if rp.is_file():
+        before, block, after = split_codex_block(rp.read_bytes().decode("utf-8"))
+        if block is not None:
+            nl = "\r\n" if "\r\n" in block else "\n"
+            if before.endswith(nl * 2):
+                before = before[:-len(nl)]  # 写入时补的空行
+            if (before + after).strip("\ufeff \t\r\n"):
+                atomic_write_text(rp, before + after)
+            else:
+                rp.unlink()
+            removed = True
+    role = codex_role_path(cfg)
+    if role.is_file() and read_text(role).startswith(CODEX_ROLE_MARK):
+        role.unlink()
+        removed = True
+    return removed
+
+
+def cmd_remove(args) -> int:
+    cfg = resolve_config_dir(args.config_dir, args.harness)
+    rp = rules_path_of(cfg, args.harness)
+    removed = False
+    if args.harness == "codex":
+        try:
+            removed = _remove_codex(cfg, rp)
+        except (OSError, ValueError) as exc:
+            print(f"setup_rules remove: 无法从 {rp} 移除：{exc}", file=sys.stderr)
+            return 2
+    elif rp.is_file():
         try:
             rp.unlink()
             removed = True

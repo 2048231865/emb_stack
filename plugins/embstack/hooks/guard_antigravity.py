@@ -26,13 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# Used only when the guard itself fails.  Same policy as raw_fallback in guard.sh.
-FALLBACK_RE = re.compile(
-    r"openocd|pyocd|probe-rs|jlink|nrfjprog|stm32_programmer|st-link|stm32flash|st-flash|esptool|idf\.py|avrdude"
-    r"|bossac|dfu-util|dfu-programmer|flashrom|hpm[_-][a-z0-9_-]*(mfg|isp|program|flash)|\bgdb\b|fastboot|\badb\s"
-    r"|\b(make|west)\s+(flash|burn|program|erase|debug)|\bdd\b[^|;&]*of=|rom_(erase|write|load)|openocd[._]flash",
-    re.I,
-)
+from guard_fallback import fallback_reason  # noqa: E402
 
 
 def evaluate(payload, env=None, shell=None):
@@ -83,8 +77,7 @@ def main() -> int:
             text = json.dumps((json.loads(raw).get("toolCall") or {}), ensure_ascii=False)
         except Exception:  # noqa: BLE001
             text = raw
-        reason = (f"emb_stack 守卫内部出错（{type(exc).__name__}），命令像烧录或调试工具，按保守策略拦截。"
-                  if FALLBACK_RE.search(text) else None)
+        reason = fallback_reason(text, exc)
     # ASCII output: the reader must not depend on the Windows code page.
     print(json.dumps({"decision": "deny", "reason": reason} if reason else {}))
     return 0

@@ -1,12 +1,12 @@
 # emb_stack 完整方案
 
-- 状态：v23，在 v22 上把 cli-dispatch 精简后随插件分发（见 12.5；版本 0.3.1）。v22，在 v21 上增加多 harness 结构并适配 Antigravity（见第 12 节；CLI 已实测，App 待用户实测）。v21：方案阶段去掉独立评审子代理，改为“问清楚、查实证、做原型、比方案、主代理自检”；提问默认纯文本编号问题；版本号规则 `0.x.y`。收敛后实施
+- 状态：v24，在 v23 上增加 Codex 适配层（见 12.8；版本 0.4.0；CLI 已实测，App 待用户实测）。v23，在 v22 上把 cli-dispatch 精简后随插件分发（见 12.5；版本 0.3.1）。v22，在 v21 上增加多 harness 结构并适配 Antigravity（见第 12 节；CLI 已实测，App 待用户实测）。v21：方案阶段去掉独立评审子代理，改为“问清楚、查实证、做原型、比方案、主代理自检”；提问默认纯文本编号问题；版本号规则 `0.x.y`。收敛后实施
 - 更新日期：2026-12-26
 - 说明：本文件是方案讨论稿，供上下文压缩后恢复细节；用户拍板的决定已并入正文。
 
 ## 0. 目标与范围
 
-- 为 Claude Code 桌面端做一个类似 pstack 的通用嵌入式工作流插件，给用户和同事使用；Windows + Linux，都走 cc switch 中转站。第一阶段做 Claude Code 版本；第二阶段适配 Antigravity App（v22，见第 12 节）；Codex 等 Antigravity 稳定后再加，现在不留空壳。
+- 为 Claude Code 桌面端做一个类似 pstack 的通用嵌入式工作流插件，给用户和同事使用；Windows + Linux，都走 cc switch 中转站。第一阶段做 Claude Code 版本；第二阶段适配 Antigravity App（v22，见第 12 节）；第三阶段适配 Codex（v24，见 12.8）。
 - 仓库：`C:\WorkSpace\embedded_plugin\emb_stack`。
   - 分支：`upstream` 只存 pstack v0.15.51 原始基线并冻结；从 `upstream` 切 `dev` 做日常开发和提交；`main` 只在发版时从 `dev` 合并。所有删除、改名、改造只在 `dev` 上做。
   - 只用 merge 不用 rebase；提交不加任何 AI 署名或 Co-Authored-By。
@@ -31,7 +31,7 @@
   - `.claude-plugin/plugin.json`
   - `skills/`（59 个：改造保留 57 个 + 新增 `design-assisted`、`design-wish`）
   - `skills/setup-embstack/references/collaboration-spec.md`
-  - 实施子代理两份定义，正文一致、头部不同（v22）：`agents/embedded-agent.md` 给 Antigravity，`harness/claude-code/agents/embedded-agent.md` 给 Claude Code。v21 删除 `agents/design-reviewer.md`。
+  - 实施子代理两份定义，正文一致、头部不同（v22）：`agents/embedded-agent.md` 给 Antigravity，`harness/claude-code/agents/embedded-agent.md` 给 Claude Code；Codex 的角色文件由 setup 从后者生成，不另存一份（v24）。v21 删除 `agents/design-reviewer.md`。
   - `hooks/hooks.json`、`hooks/guard.sh`、`hooks/guard_debug_tools.py`、`hooks/compact_reminder.py`（压缩后提醒重读）
   - `scripts/`：`run_tool.py`、`log.py`、`check_diff_guard.py`、`check_contract.py`、`setup_rules.py`（setup 的差异、备份、写入、JSON 合并）、`resolve_plugin_root.py`
   - `references/design-common.md`
@@ -440,13 +440,14 @@
 21. `setup_rules.py` 写入子命令改名 `apply`（保留 `commit` 兼容别名）；create-verification-skill 生成的 `golden_smoke.py` 查插件根要走 `resolve_plugin_root.py` 或兼容多层缓存目录，不再写死单层 glob。
 22. 方案阶段去掉独立评审子代理：质量靠问清楚、查实证（事实出处分级）、一次性原型（条件触发、不强制数量、主机侧、不碰板、不改生产源码与构建配置，放 `.agents/local/<slug>/prototype/<topic>/`）、方案比较（plan.md 一行式对照），加主代理自检清单（落 plan.md“方案比较与自检”小节，轻量，只写缺口）；汇报 checklist 用“做了哪些实验/比较与证据”取代“评审改了什么”。
 23. 提问默认直接在对话正文输出编号问题与选项，不主动用 `AskUserQuestion` 弹窗；只有用户明确要求时才用弹窗。
-24. 版本号规则 `0.x.y`：较大框架/流程/架构改动 x+1 且 y 置零，小更新 y+1；最前面大版本号只有用户能改；AI 在 `dev` 提交时按规则同步改两份 `plugin.json`（Claude Code、Antigravity）与 `marketplace.json`。本次改动升 `0.2.0`。
+24. 版本号规则 `0.x.y`：较大框架/流程/架构改动 x+1 且 y 置零，小更新 y+1；最前面大版本号只有用户能改；AI 在 `dev` 提交时按规则同步改三份 `plugin.json`（Claude Code、Antigravity、Codex）与 `marketplace.json`。本次改动升 `0.2.0`。
 25. 多 harness 采用“一个插件目录、一套内容、每个 harness 一层薄壳”，不分叉；先做 Antigravity App，Codex 后加（v22）。
 26. Antigravity 的子代理按对照表调度，不做统一调度器；跨厂商模型走插件自带的 `cli-dispatch` 精简版（v22，v23 改为随插件分发）。
+27. Codex 的全局规则写进 `~/.codex/AGENTS.md` 里带起止标记的一段，`--remove` 只删这一段；实施子代理注册成角色文件 `~/.codex/agents/embstack-embedded-agent.toml`，不改 `config.toml`；59 个技能都关掉模型自行触发（v24）。
 
-## 12. 多 harness 结构与 Antigravity 适配（v22）
+## 12. 多 harness 结构与 Antigravity、Codex 适配（v22，v24 加 Codex）
 
-harness 指运行插件的宿主工具：Claude Code、Antigravity，以后可能有 Codex。
+harness 指运行插件的宿主工具：Claude Code、Antigravity、Codex。
 
 ### 12.1 原则
 
@@ -455,14 +456,15 @@ harness 指运行插件的宿主工具：Claude Code、Antigravity，以后可�
 - 各写一份：清单、hook 注册与协议适配、子代理定义的头部、`docs/harness/<harness>.md` 对照表、全局规则落点。
 - 子代理调度不做统一调度器。技能只写角色，对照表写明该角色在本 harness 里怎么派。
 
-| | Claude Code | Antigravity |
-| --- | --- | --- |
-| 清单 | `.claude-plugin/plugin.json` | `.antigravity-plugin/plugin.json` |
-| hook 注册 | `hooks/hooks.json` | 插件根 `hooks.json`（只认这个位置） |
-| 守卫入口 | `hooks/guard.sh` | `hooks/guard_antigravity.py` |
-| 子代理定义 | `harness/claude-code/agents/`（由清单 `agents` 字段指定） | `agents/`（只认这个位置） |
-| 全局规则 | `~/.claude/rules/embstack.md` | `~/.gemini/config/rules/embstack.md`，头部 `trigger: always_on` |
-| 会话 ID | `CLAUDE_CODE_SESSION_ID` | `ANTIGRAVITY_ROOT_CONVERSATION_ID` |
+| | Claude Code | Antigravity | Codex |
+| --- | --- | --- | --- |
+| 清单 | `.claude-plugin/plugin.json` | `.antigravity-plugin/plugin.json` | `.codex-plugin/plugin.json` |
+| hook 注册 | `hooks/hooks.json` | 插件根 `hooks.json`（只认这个位置） | `harness/codex/hooks.json`（由清单 `hooks` 字段指定） |
+| 守卫入口 | `hooks/guard.sh` | `hooks/guard_antigravity.py` | `hooks/guard_codex.py` |
+| 子代理定义 | `harness/claude-code/agents/`（由清单 `agents` 字段指定） | `agents/`（只认这个位置） | setup 生成到 `~/.codex/agents/`（插件不能自带） |
+| 全局规则 | `~/.claude/rules/embstack.md` | `~/.gemini/config/rules/embstack.md`，头部 `trigger: always_on` | `~/.codex/AGENTS.md` 里带标记的一段 |
+| 会话 ID | `CLAUDE_CODE_SESSION_ID` | `ANTIGRAVITY_ROOT_CONVERSATION_ID` | `CODEX_SESSION_ID` |
+| 禁止模型自行触发技能 | `disable-model-invocation` | `disable-model-invocation` | 每个技能的 `agents/openai.yaml` |
 
 ### 12.2 实测事实（2026-12-26，`agy` 1.6.2 与 1.6.4，Windows，临时项目）
 
@@ -504,10 +506,39 @@ harness 指运行插件的宿主工具：Claude Code、Antigravity，以后可�
 
 `static_check.py` 增加：两份清单存在且各处版本号一致；两份子代理定义正文一致，Antigravity 那份列了 `tools` 且不含 `call_mcp_tool`；根 `hooks.json` 指向的脚本存在；技能正文用到的 harness 专有写法（工具名、路径、环境变量）在每份 harness 对照表里都有对应行。
 
-新增一个 harness 的步骤：加清单、写守卫入口、写子代理定义、写 `docs/harness/<harness>.md`，在 `static_check.py` 的 `HARNESSES` 里登记，再补一组守卫输入样例测试。技能正文不动。
+新增一个 harness 的步骤：加清单、写守卫入口、写子代理定义、写 `docs/harness/<harness>.md`，在 `static_check.py` 的 `HARNESSES` 里登记，再补一组守卫输入样例测试。技能正文不动：正文里不列各 harness 的变量名和落点，一律指向 harness 说明；setup 的差异写在该 harness 说明的“setup 差异”一节（v24）。
 
 ### 12.7 验收
 
 - `[硬门禁]` 单元测试、`static_check.py`、`agy plugin validate`、`claude plugin validate` 全部通过。
 - `[硬门禁]` 把插件放进临时项目，用 `agy` 端到端跑：烧录命令和烧录类 MCP 被拒，普通命令放行，没有会话标记的项目不受影响。
 - `[观测]` 用户在 Antigravity App 里重复一次上面的检查。
+
+### 12.8 Codex 适配（v24）
+
+**实测事实**（2026-12-26，`codex-cli` 0.179.0，Windows，临时 `CODEX_HOME`，没动用户的 `~/.codex`）：
+
+- 仓库现有的 `.claude-plugin/marketplace.json` 可直接用：`codex plugin marketplace add <仓库>`，再 `codex plugin add embstack@embstack`。同时有几份清单时用 `.codex-plugin/plugin.json`；它的 `hooks` 字段会顶替默认的 `hooks/hooks.json`。
+- hook 命令在 Windows 上由 PowerShell 执行，`${PLUGIN_ROOT}` 由 Codex 展开，工作目录是会话目录。PowerShell 5.1 不支持 `||`，所以 Windows 命令单独写在 `commandWindows`。
+- 命令到 hook 时工具名是 `Bash`，内容却是 PowerShell。原守卫能拦 `openocd ...`，漏掉 `& "openocd" ...` 和 `Start-Process openocd`。烧录类 MCP 能拦。
+- **用户没信任过的插件 hook 会被静默跳过**，烧录命令照常执行。信任按哈希记录，插件更新后要重新信任。
+- 子代理命令也过 hook，`session_id` 是主会话的。子代理的命令环境里 `CODEX_SESSION_ID` 指向主会话，`CODEX_THREAD_ID` 是它自己的。
+- `~/.codex/agents/*.toml` 会被自动发现，不需要改 `config.toml`。派子代理可单独指定 `model`、`reasoning_effort`，前提是 `fork_turns: "none"`。
+- `agents/openai.yaml` 写 `allow_implicit_invocation: false` 后，模型的技能列表里看不到该技能，用户用 `$embstack:<名>` 仍能调用，正文完整给到模型，并附绝对路径。
+- 上下文压缩后会触发 `SessionStart`（`source: compact`）。
+- **默认沙箱（`workspace-write`）里 `.agents/` 只读**，补丁和命令都写不进去。权限配置里把 `.agents` 设为可写后，补丁能写；不提权沙箱里的命令仍被系统拒绝。
+- PowerShell 读中文文件要带 `-Encoding utf8`，否则乱码。
+- 没实测：App；提权沙箱里命令能否写 `.agents/`（要弹管理员授权框）。
+
+**设计**：
+
+- 守卫：`guard_codex.py` 只做协议转换。Windows 上把 `Bash` 当 PowerShell 判定（两种解析任一拒绝就拒绝）；MCP 按短名匹配白名单；拒绝用标准输出的 `permissionDecision: deny`，全部 ASCII，不受 PowerShell 退出码和代码页影响；内部出错时的回退规则与 Antigravity 相同，正则放进共用的 `guard_fallback.py`。压缩提醒走同一个入口。
+- 规则：`setup_rules.py --harness codex` 只增改 `AGENTS.md` 里 `<!-- embstack:begin -->` 到 `<!-- embstack:end -->` 之间的内容，其余原样保留（含换行风格）；标记不成对或文件不是 UTF-8 时拒绝写入。`AGENTS.override.md` 存在时警告，因为 Codex 会改读它。
+- 角色文件：由 setup 从 `harness/claude-code/agents/embedded-agent.md` 生成，和规则一起预览、备份、写入、移除。模型和强度不写进角色文件，仍由规则里的角色行决定、派出时传入。
+- 沙箱：不替用户改 `config.toml`。说明里写清楚：写 `.agents/` 会请求批准；会话标记没写成功就不进入后续流程，因为守卫靠它生效；`run_tool.py` 要在沙箱外执行，按提示请求批准。想少点批准的用户，可照说明自己加权限配置。
+
+**验收**：
+
+- `[硬门禁]` 单元测试、`static_check.py`、三端安装或校验命令通过。
+- `[硬门禁]` 用 `codex exec` 端到端：直接写法、`&` 写法、`Start-Process` 写法的烧录命令和烧录类 MCP 被拒，普通命令放行，没有会话标记的项目不受影响，子代理里同样被拒，角色能按名派出。
+- `[观测]` 用户在自己的 Codex 里安装、信任 hook，并跑一次自检。

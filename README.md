@@ -1,8 +1,8 @@
 # embstack
 
-嵌入式开发工作流插件，支持 Claude Code 和 Antigravity。适用于裸机 MCU、嵌入式 RTOS、嵌入式 Linux 以及上位机软件。
+嵌入式开发工作流插件，支持 Claude Code、Antigravity 和 Codex。适用于裸机 MCU、嵌入式 RTOS、嵌入式 Linux 以及上位机软件。
 
-**先运行 `/embstack:setup-embstack`**：检查环境、配置子代理模型路由、生成全局协作规范（含方案阶段可写文件清单）。规范文件在 Claude Code 里是 `~/.claude/rules/embstack.md`，在 Antigravity 里是 `~/.gemini/config/rules/embstack.md`。
+**先运行 `/embstack:setup-embstack`**：检查环境、配置子代理模型路由、生成全局协作规范（含方案阶段可写文件清单）。规范文件在 Claude Code 里是 `~/.claude/rules/embstack.md`，在 Antigravity 里是 `~/.gemini/config/rules/embstack.md`，在 Codex 里是 `~/.codex/AGENTS.md` 中的一段。
 
 ## 安装
 
@@ -32,6 +32,15 @@ agy plugin install <仓库路径>/plugins/embstack
 ```
 
 命令和用法与 Claude Code 相同，差异与守卫自检见 [Antigravity 说明](plugins/embstack/docs/harness/antigravity.md)。
+
+**在 Codex 里安装**（CLI 和桌面端通用）：需要 Python 3 和 Git。在终端里执行：
+
+```
+codex plugin marketplace add 2048231865/emb_stack
+codex plugin add embstack@embstack
+```
+
+装好后**必须信任 hook**（CLI 输入 `/hooks`，桌面端在 Settings > Hooks），否则烧录守卫不会生效；每次更新插件后都要重新信任。Codex 里的命令用 `$` 开头，例如 `$embstack:setup-embstack`。沙箱、批准和守卫自检见 [Codex 说明](plugins/embstack/docs/harness/codex.md)。
 
 **首次配置**：新开会话运行 `/embstack:setup-embstack`。它会检查环境、配置各角色子代理的模型与推理预算、生成全局规则 `~/.claude/rules/embstack.md`（协作规范、方案阶段可写文件清单、模型路由），并对当前项目询问是否生成验证技能 `verify-<target>`。
 
@@ -67,7 +76,7 @@ agy plugin install <仓库路径>/plugins/embstack
 
 ## 维护
 
-- 版本号规则 `0.x.y`：较大框架/流程/架构改动 x+1 且 y 置零，小更新 y+1；最前面的大版本号只有用户能改。AI 在 `dev` 提交时按规则同步更新 `plugins/embstack/.claude-plugin/plugin.json`、`plugins/embstack/.antigravity-plugin/plugin.json` 与 `.claude-plugin/marketplace.json`（metadata 与 plugins[0] 两处），漏改时 `static_check.py` 会报错。
+- 版本号规则 `0.x.y`：较大框架/流程/架构改动 x+1 且 y 置零，小更新 y+1；最前面的大版本号只有用户能改。AI 在 `dev` 提交时按规则同步更新 `plugins/embstack/.claude-plugin/plugin.json`、`plugins/embstack/.antigravity-plugin/plugin.json`、`plugins/embstack/.codex-plugin/plugin.json` 与 `.claude-plugin/marketplace.json`（metadata 与 plugins[0] 两处），漏改时 `static_check.py` 会报错。
 - 技能正文只有一份，各 harness（宿主工具）的差异放在清单、hook 入口、子代理定义和 `plugins/embstack/docs/harness/`。新增 harness 的步骤见 [方案第 12.6 节](docs/plan.md)。
 
 ## 许可

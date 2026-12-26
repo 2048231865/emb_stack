@@ -279,7 +279,7 @@ class RunToolBase(unittest.TestCase):
 
     def env_for(self, session="__default__", extra=None):
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("CLAUDE_CODE_", "ANTIGRAVITY_", "EMBSTACK_"))}
+               if not k.startswith(("CLAUDE_CODE_", "ANTIGRAVITY_", "CODEX_", "EMBSTACK_"))}
         if session == "__default__":
             session = self.session
         if session:
@@ -968,7 +968,7 @@ class TestLocksAndSessions(RunToolBase):
         r = self.run_action("flash", session="")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_antigravity_session_variable(self):
+    def test_other_harness_session_variables(self):
         self.ready_bound()
         r = self.run_action("flash", session="", env_extra={"ANTIGRAVITY_ROOT_CONVERSATION_ID": SID})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -977,6 +977,11 @@ class TestLocksAndSessions(RunToolBase):
         self.set_bench("off", "off")
         r = self.run_action("flash", session="outer-claude",
                             env_extra={"ANTIGRAVITY_ROOT_CONVERSATION_ID": SID})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # Codex 子代理：THREAD 是子代理自己的，SESSION 指向主会话
+        self.clear_calls()
+        self.set_bench("off", "off")
+        r = self.run_action("flash", session="", env_extra={"CODEX_SESSION_ID": SID, "CODEX_THREAD_ID": "child-1"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         r = self.run_action("flash", session="", env_extra={"ANTIGRAVITY_ROOT_CONVERSATION_ID": "sess-B"})
         self.assertEqual(r.returncode, 1)
@@ -2235,14 +2240,15 @@ class TestMiscScripts(unittest.TestCase):
             home = Path(td) / "home"
             agy = home / ".gemini" / "config" / "plugins" / "embstack"
             claude = home / ".claude" / "plugins" / "cache" / "m" / "embstack" / "0.1.0"
-            for root, manifest in ((agy, ".antigravity-plugin"), (claude, ".claude-plugin")):
+            codex = home / ".codex" / "plugins" / "cache" / "embstack" / "embstack" / "0.4.0"
+            for root, manifest in ((agy, ".antigravity-plugin"), (claude, ".claude-plugin"), (codex, ".codex-plugin")):
                 (root / manifest).mkdir(parents=True)
                 (root / manifest / "plugin.json").write_text('{"name": "embstack"}', encoding="utf-8")
                 (root / "skills").mkdir()
             copy = Path(td) / "proj" / "verify-x" / "scripts" / "resolve_plugin_root.py"
             copy.parent.mkdir(parents=True)
             shutil.copy(src, copy)
-            base = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTIGRAVITY"))}
+            base = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTIGRAVITY", "CODEX"))}
             base.update(HOME=str(home), USERPROFILE=str(home))
 
             def run(script, **extra):
@@ -2257,8 +2263,11 @@ class TestMiscScripts(unittest.TestCase):
             self.assertEqual(run(copy), claude)
             self.assertEqual(run(copy, ANTIGRAVITY_AGENT="1"), agy)
             self.assertEqual(run(copy, ANTIGRAVITY_AGENT="1", CLAUDECODE="1"), claude)
+            self.assertEqual(run(copy, CODEX_THREAD_ID="t"), codex)
             shutil.rmtree(home / ".claude")
             self.assertEqual(run(copy), agy)
+            shutil.rmtree(home / ".gemini")
+            self.assertEqual(run(copy), codex)
 
     def test_check_diff_guard_only_warns_code(self):
         script = REPO_ROOT / "plugins" / "embstack" / "scripts" / "check_diff_guard.py"

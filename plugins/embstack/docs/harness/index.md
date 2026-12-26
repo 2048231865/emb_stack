@@ -6,6 +6,7 @@ harness 指运行本插件的宿主工具。技能正文统一用 Claude Code �
 | --- | --- | --- |
 | `Bash`、`Read`、`Agent` | Claude Code | [claude-code.md](claude-code.md) |
 | `run_command`、`read_file`、`invoke_subagent` | Antigravity | [antigravity.md](antigravity.md) |
+| `exec` 或 `exec_command`、`apply_patch`、`spawn_agent` | Codex | [codex.md](codex.md) |
 
 按你手里的工具判断，不要按环境变量判断：从一个 harness 里启动另一个时，两边的变量会同时存在。
 

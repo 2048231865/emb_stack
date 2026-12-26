@@ -439,5 +439,107 @@ class TestAntigravity(SetupRulesBase):
         self.assertNotIn("CLAUDE.md", text)
 
 
+class TestCodex(SetupRulesBase):
+    HARNESS = ("--harness", "codex")
+    USER = "# 我的规则\r\n- 和我对话必须说中文。\r\n- 未同意前不允许修改文件。\r\n"
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.base / "codex"
+        self.config.mkdir()
+        self.agents_md = self.config / "AGENTS.md"
+        self.role = self.config / "agents" / "embstack-embedded-agent.toml"
+
+    def cli(self, *args):
+        return self.run_cli(*args, "--config-dir", str(self.config), *self.HARNESS)
+
+    def install(self, rules=RULES_TEXT, **spec):
+        rc, data, err = self.preview({"rules_content": rules, **spec}, extra=self.HARNESS)
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.cli("apply", "--plan-id", data["plan_id"])
+        self.assertEqual(rc, 0, out + err)
+        return data
+
+    def test_user_content_survives_install_rerun_and_remove(self):
+        self.agents_md.write_bytes(self.USER.encode("utf-8"))
+        data = self.install()
+        self.assertTrue(data["extra_files"][0]["changed"])
+        text = self.agents_md.read_bytes().decode("utf-8")
+        self.assertTrue(text.startswith(self.USER))
+        self.assertNotIn("\n", text.replace("\r\n", ""))  # 换行风格跟随原文件
+        self.assertIn("embstack 全局规则", text)
+        # 段后面用户又加了内容，重跑只换中间那段
+        self.agents_md.write_bytes((text + "- 后加的一条\r\n").encode("utf-8"))
+        self.install(RULES_TEXT.replace("version=1", "version=2"))
+        text = self.agents_md.read_bytes().decode("utf-8")
+        self.assertEqual(text.count("embstack:begin"), 1)
+        self.assertTrue(text.startswith(self.USER) and text.endswith("- 后加的一条\r\n"))
+        status = json.loads(self.cli("status")[1])
+        self.assertEqual((status["rules_exists"], status["rules_version"]), (True, "2"))
+        self.assertTrue(all("embstack 全局规则" not in c["text"] for c in status["conflict_candidates"]))
+        rc, out, err = self.cli("remove")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.agents_md.read_bytes().decode("utf-8"), self.USER + "- 后加的一条\r\n")
+        self.assertFalse(self.role.exists())
+
+    def test_created_file_is_removed_again(self):
+        self.install()
+        self.assertTrue(self.agents_md.is_file())
+        self.assertTrue(json.loads(self.cli("remove")[1])["removed"])
+        self.assertFalse(self.agents_md.exists())
+
+    def test_rerun_unchanged(self):
+        self.agents_md.write_bytes(self.USER.encode("utf-8"))
+        self.install()
+        rc, data, err = self.preview({"rules_content": RULES_TEXT}, extra=self.HARNESS)
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(data["rules_changed"], data["rules_diff"])
+        self.assertFalse(data["extra_files"][0]["changed"])
+
+    def test_role_file_matches_agent_definition(self):
+        import tomllib
+        self.install()
+        role = tomllib.loads(self.role.read_text(encoding="utf-8"))
+        self.assertEqual(role["name"], "embstack_embedded")
+        self.assertTrue(role["description"])
+        source = (REPO_ROOT / "plugins/embstack/harness/claude-code/agents/embedded-agent.md").read_text(encoding="utf-8")
+        self.assertEqual(role["developer_instructions"].strip(), source.split("---\n", 2)[2].strip())
+
+    def test_conflict_edit_in_agents_md(self):
+        self.agents_md.write_bytes(self.USER.encode("utf-8"))
+        edit = {"path": str(self.agents_md), "find": "未同意前不允许修改文件", "replace": "方案文件除外，未同意前不允许修改文件", "reason": "t"}
+        data = self.install(conflict_edits=[edit])
+        self.assertIn("方案文件除外", data["rules_diff"])
+        self.assertIn("方案文件除外", self.agents_md.read_text(encoding="utf-8"))
+
+    def test_refuses_what_it_cannot_edit_safely(self):
+        for raw in ("<!-- embstack:begin x -->\n没有结束标记\n".encode("utf-8"), "中文".encode("gbk")):
+            with self.subTest(raw=raw):
+                self.agents_md.write_bytes(raw)
+                rc, _data, err = self.preview({"rules_content": RULES_TEXT}, extra=self.HARNESS)
+                self.assertEqual(rc, 3, err)
+                self.assertEqual(self.cli("remove")[0], 2)
+                self.assertEqual(self.agents_md.read_bytes(), raw)
+
+    def test_changes_after_preview_are_rejected(self):
+        for path in (self.agents_md, self.role):
+            with self.subTest(path=path.name):
+                rc, data, err = self.preview({"rules_content": RULES_TEXT}, extra=self.HARNESS)
+                self.assertEqual(rc, 0, err)
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("别人写的\n", encoding="utf-8")
+                self.assertEqual(self.cli("apply", "--plan-id", data["plan_id"])[0], 3)
+                self.assertEqual(path.read_text(encoding="utf-8"), "别人写的\n")
+                path.unlink()
+
+    def test_override_warning_and_settings_rejected(self):
+        (self.config / "AGENTS.override.md").write_text("x\n", encoding="utf-8")
+        rc, data, err = self.preview({"rules_content": RULES_TEXT}, extra=self.HARNESS)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(any("AGENTS.override.md" in w for w in data["warnings"]))
+        rc, _data, _err = self.preview({"rules_content": RULES_TEXT, "settings_allow": ["Edit(x)"]}, extra=self.HARNESS)
+        self.assertEqual(rc, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

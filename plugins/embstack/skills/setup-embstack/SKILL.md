@@ -1,6 +1,6 @@
 ---
 name: setup-embstack
-description: 配置 embstack：检查环境、设置子代理模型路由、生成全局协作规范与方案阶段可写文件清单，写入全局规则文件 embstack.md（Claude Code 与 Antigravity 各有落点）。只由用户通过 /embstack:setup-embstack 显式触发。
+description: 配置 embstack：检查环境、设置子代理模型路由、生成全局协作规范与方案阶段可写文件清单，写入全局规则文件（各 harness 有各自的落点）。只由用户通过 /embstack:setup-embstack 显式触发。
 disable-model-invocation: true
 ---
 
@@ -8,12 +8,7 @@ disable-model-invocation: true
 
 这个技能只由用户显式 `/embstack:setup-embstack` 调用。它把协作规范、子代理模型路由和方案阶段可写文件清单写进独立的全局规则文件 `~/.claude/rules/embstack.md`（如果设置了 `CLAUDE_CONFIG_DIR`，规则目录、插件清单和会话记录都跟随该目录）。**setup 自己的内容只写这个文件，不往 `CLAUDE.md` 写入，也不做块替换**；只有“冲突处理”得到用户单次授权时，才改用户授权的那几处差异。
 
-**先确认 harness。** 按 [harness 说明](../../docs/harness/index.md) 判断你在哪个 harness 里。在 Antigravity 里有四处不同，其余照本文件做：
-
-- 规则写到 `~/.gemini/config/rules/embstack.md`，备份在 `~/.gemini/config/embstack-backup/`。`setup_rules.py` 的每个子命令都加 `--harness antigravity`，`rules_content` 照常不带头部，脚本会自动加上让规则始终生效的头部。
-- 冲突检查的对象换成 `~/.gemini/config/rules/` 下的其他规则、`~/.gemini/GEMINI.md`、项目 `AGENTS.md`。
-- 没有 `settings.json` 放行项，跳过“可选设置”，不写 `settings_allow`。
-- 角色行的值写 `inherit` 或 `<后端>:<模型> / effort=<档位>`。后一种只在用户装了 `cli-dispatch` 技能时提供；用户已有的规则里写了各角色用什么模型，就拿来预填。
+**先确认 harness。** 按 [harness 说明](../../docs/harness/index.md) 判断你在哪个 harness 里。不是 Claude Code 时，先读该 harness 说明的“setup 差异”一节：规则落点、脚本参数、冲突检查对象和角色行写法以它为准，其余照本文件做。
 
 参数从 `$ARGUMENTS` 读取：
 
@@ -39,7 +34,7 @@ disable-model-invocation: true
 
 依次确认三项，并把结果口头告诉用户：
 
-- **Python**：`python3`、`py -3`、`python` 至少一个可用。守护脚本和 `run_tool` 都依赖 Python，找不到时明确要求用户先安装，然后停止配置。在 Antigravity 里没有 Python 时守卫会放行所有命令，这一项不能跳过。
+- **Python**：`python3`、`py -3`、`python` 至少一个可用。守护脚本和 `run_tool` 都依赖 Python，找不到时明确要求用户先安装，然后停止配置。没有 Python 时有的 harness 会放行所有命令，这一项不能跳过。
 - **Git**：`git --version` 可用；缺失时提示，由用户决定是否继续。
 - **bash / Git Bash**（只有 Claude Code 需要）：Windows 上需要有可用的 bash（`bash --version`）；缺失时提示安装 Git for Windows，由用户决定是否继续。
 
@@ -111,5 +106,5 @@ python <插件根>/scripts/setup_rules.py apply --plan-id <plan_id>
 
 ## 7. 收尾
 
-- 告诉用户规则写在哪个路径、改了什么、备份在哪；提醒**新开一个会话**后规则才会自动加载。
+- 告诉用户规则写在哪个路径、改了什么（含 `extra_files` 里的文件）、备份在哪；提醒**新开一个会话**后规则才会自动加载。
 - 询问是否要在当前项目生成验证技能 `verify-<target>`。用户同意时，按绝对路径 Read `<插件根>/skills/create-verification-skill/SKILL.md` 并遵循（不要用 slash 或 Skill 工具加载）；不同意就不追问。

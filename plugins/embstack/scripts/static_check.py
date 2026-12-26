@@ -101,6 +101,14 @@ HARNESSES = {
         "doc_terms": SKILL_BASE_TERMS + CLAUDE_TERMS,
         "agent_needs_tools": True,  # 不写 tools 的子代理没有执行命令和写文件的工具
     },
+    "codex": {
+        "manifest": ".codex-plugin/plugin.json",
+        "hooks": "harness/codex/hooks.json",
+        "agent": "harness/claude-code/agents/embedded-agent.md",  # setup 从这份生成角色文件
+        "doc": "docs/harness/codex.md",
+        "doc_terms": SKILL_BASE_TERMS + CLAUDE_TERMS + ["$ARGUMENTS"],
+        "agent_needs_tools": False,
+    },
 }
 HOOK_SCRIPT_RE = re.compile(r"hooks/[A-Za-z0-9_]+\.(?:py|sh)")
 # cli-dispatch 精简说明里不该出现个人网关的默认模型、个人目录和 pstack 编队说明。
@@ -492,6 +500,16 @@ def check_harnesses(repo_root: Path) -> Result:
         for term in h["doc_terms"]:
             if _term_re(term).search(corpus) and term not in doc:
                 r.err(f"{h['doc']}: 技能正文用到 `{term}`，对照表里没有对应行")
+        if name != "claude-code" and "\n## setup 差异\n" not in normalize_newlines(doc):
+            r.err(f"{h['doc']}: 缺少“setup 差异”一节，setup-embstack 靠它取落点和参数")
+        if name == "codex":
+            if manifest.get("hooks") != "./" + h["hooks"]:
+                r.err(f"{h['manifest']}: hooks 必须指向 ./{h['hooks']}，否则 Codex 会加载给 Claude Code 用的 hooks/hooks.json")
+            for skill in SKILLS:
+                policy = read_text(plugin / "skills" / skill / "agents" / "openai.yaml") or ""
+                if not re.search(r"^\s+allow_implicit_invocation:\s*false\s*$", policy, re.MULTILINE):
+                    r.err(f"skills/{skill}/agents/openai.yaml: 必须写 allow_implicit_invocation: false，"
+                          "Codex 不认 disable-model-invocation")
         if Path(h["doc"]).name not in index:
             r.err(f"docs/harness/index.md 没有指向 {Path(h['doc']).name}")
     market = repo_root / ".claude-plugin" / "marketplace.json"
