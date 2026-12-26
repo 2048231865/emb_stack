@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -734,6 +735,18 @@ class HarnessTests(StaticCheckTestBase):
         errors = self.errors()
         self.assertIn("`pstack`", errors)
         self.assertIn("`~/.gemini/config/skills/`", errors)
+
+    def test_installed_plugin_directory_checks_without_repo_files(self):
+        installed = self.tmp / "installed" / "embstack"
+        shutil.copytree(self.plugin, installed, ignore=shutil.ignore_patterns("__pycache__"))
+        self.assertFalse(sc.is_repo_layout(installed))
+        r = sc.check_plugin(installed)
+        self.assertTrue(r.ok, r.errors)
+        # 脚本从已安装目录运行时，默认根是这个插件目录
+        script = installed / "scripts" / "static_check.py"
+        proc = subprocess.run([sys.executable, str(script), "--json"], capture_output=True, text=True,
+                              encoding="utf-8", cwd=str(self.tmp))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_missing_manifest(self):
         (self.plugin / ".antigravity-plugin" / "plugin.json").unlink()

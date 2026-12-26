@@ -450,7 +450,7 @@ def _term_re(term: str) -> re.Pattern[str]:
 def check_harnesses(repo_root: Path) -> Result:
     """每个 harness 的薄壳齐全，并且彼此没有漂移。"""
     r = Result()
-    plugin = repo_root / "plugins" / PLUGIN_DIR_NAME
+    plugin = repo_root / "plugins" / PLUGIN_DIR_NAME if is_repo_layout(repo_root) else repo_root
     versions: dict[str, Any] = {}
     bodies: dict[str, str] = {}
     corpus = "\n".join(read_text(p) or "" for d in ("skills", "references")
@@ -495,14 +495,15 @@ def check_harnesses(repo_root: Path) -> Result:
         if Path(h["doc"]).name not in index:
             r.err(f"docs/harness/index.md 没有指向 {Path(h['doc']).name}")
     market = repo_root / ".claude-plugin" / "marketplace.json"
-    try:
-        data = json.loads(market.read_text(encoding="utf-8"))
-        versions["marketplace.json metadata"] = (data.get("metadata") or {}).get("version")
-        for p in data.get("plugins") or []:
-            if isinstance(p, dict) and p.get("name") == PLUGIN_DIR_NAME:
-                versions["marketplace.json plugins"] = p.get("version")
-    except (OSError, ValueError):
-        pass  # check_structure 已经报过
+    if is_repo_layout(repo_root):
+        try:
+            data = json.loads(market.read_text(encoding="utf-8"))
+            versions["marketplace.json metadata"] = (data.get("metadata") or {}).get("version")
+            for p in data.get("plugins") or []:
+                if isinstance(p, dict) and p.get("name") == PLUGIN_DIR_NAME:
+                    versions["marketplace.json plugins"] = p.get("version")
+        except (OSError, ValueError):
+            pass  # check_structure 已经报过
     if len(set(versions.values())) > 1:
         r.err("版本号不一致：" + "，".join(f"{k}={v}" for k, v in versions.items()))
     if len(set(bodies.values())) > 1:
@@ -536,15 +537,31 @@ def check_schemas(repo_root: Path) -> Result:
     return r
 
 
-def check_plugin(repo_root: Path) -> Result:
+def is_repo_layout(root: Path) -> bool:
+    return (root / "plugins" / PLUGIN_DIR_NAME).is_dir()
+
+
+def check_plugin(root: Path) -> Result:
+    """root 可以是仓库根，也可以是单独装好的插件目录（比如 ~/.gemini/config/plugins/embstack）。"""
     r = Result()
-    plugin_root = repo_root / "plugins" / PLUGIN_DIR_NAME
-    for fn in (check_structure, check_skill_list, check_frontmatter, check_skill_variables,
-               check_design_common):
-        r.extend(fn(repo_root) if fn is check_structure else fn(plugin_root))
+    repo_layout = is_repo_layout(root)
+    plugin_root = root / "plugins" / PLUGIN_DIR_NAME if repo_layout else root
+    if repo_layout:
+        r.extend(check_structure(root))
+    else:
+        for rel in REQUIRED_PLUGIN_FILES:
+            if not (plugin_root / rel).is_file():
+                r.err(f"缺少插件文件：{rel}")
+        for rel in REQUIRED_DIRS:
+            if not (plugin_root / rel).is_dir():
+                r.err(f"缺少插件目录：{rel}")
+        if not any((plugin_root / h["manifest"]).is_file() for h in HARNESSES.values()):
+            r.err("插件目录里没有任何 harness 的清单")
+    for fn in (check_skill_list, check_frontmatter, check_skill_variables, check_design_common):
+        r.extend(fn(plugin_root))
     r.extend(scan_residuals(plugin_root, plugin_root))
-    r.extend(check_schemas(repo_root))
-    r.extend(check_harnesses(repo_root))
+    r.extend(check_schemas(root))
+    r.extend(check_harnesses(root))
     if r.ok:
         r.note(f"插件结构、{len(SKILLS)} 个技能、frontmatter、残留字符串、变量禁令、设计技能共享引用、{len(HARNESSES)} 个 harness 的适配层均通过")
     return r
@@ -1102,7 +1119,9 @@ def default_repo_root() -> Path:
     here = Path(__file__).resolve()
     # <repo>/plugins/embstack/scripts/static_check.py
     if here.parent.name == "scripts" and here.parent.parent.name == PLUGIN_DIR_NAME:
-        return here.parent.parent.parent.parent
+        if here.parent.parent.parent.name == "plugins":
+            return here.parent.parent.parent.parent
+        return here.parent.parent  # 单独装好的插件目录
     return Path.cwd()
 
 
@@ -1113,6 +1132,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--verify", help="校验一份 verify-<target> 目录")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
     args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # 管道里统一输出 UTF-8，不受 Windows 代码页影响
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
     if args.verify:
         result = check_verify_dir(Path(args.verify))
