@@ -18,6 +18,7 @@ GUARD_SH = HOOKS_DIR / "guard.sh"
 GUARD_PY = HOOKS_DIR / "guard_debug_tools.py"
 
 sys.path.insert(0, str(HOOKS_DIR))
+import guard_antigravity as ga  # noqa: E402
 import guard_debug_tools as gdt  # noqa: E402
 
 BASH = shutil.which("bash")
@@ -684,6 +685,138 @@ class ShellHookTests(GuardTestBase):
         other.mkdir()
         r = self.run_hook(json.dumps(self.bash_payload("openocd -f x", cwd=other)))
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+
+
+class PowerShellTests(GuardTestBase):
+    DENY = [
+        "openocd -f board.cfg",
+        '& "C:\\tools\\openocd.exe" -f board.cfg',
+        "Start-Process openocd -ArgumentList '-f x'",
+        "Start-Process -FilePath JLinkExe -Wait",
+        'iex "openocd -f x"',
+        "$out = openocd -f x",
+        "if ($ok) { esptool.py write_flash 0 a.bin }",
+        "cd build; west flash",
+        "Get-Content a.txt | openocd -f x",
+        "make flash",
+    ]
+    ALLOW = [
+        "Get-Content openocd.log",
+        "git commit -m 'fix openocd config'",
+        "Select-String openocd README.md",
+        "Write-Output 'openocd -f x'",
+        "cmake --build build",
+        "openocd --version",
+        "$env:ANTIGRAVITY_ROOT_CONVERSATION_ID",
+    ]
+
+    def test_powershell_commands(self):
+        self.add_session("s1")
+        for cmd in self.DENY:
+            with self.subTest(deny=cmd):
+                self.assertDenied(gdt.evaluate_command(cmd, self.root, str(self.root), shell="powershell"))
+        for cmd in self.ALLOW:
+            with self.subTest(allow=cmd):
+                self.assertAllowed(gdt.evaluate_command(cmd, self.root, str(self.root), shell="powershell"))
+
+    def test_claude_code_powershell_tool_is_guarded(self):
+        self.add_session("s1")
+        p = self.bash_payload('& "openocd.exe" -f x')
+        p["tool_name"] = "PowerShell"
+        self.assertDenied(gdt.evaluate_payload(p, env={}))
+        hooks = json.loads((HOOKS_DIR / "hooks.json").read_text(encoding="utf-8"))
+        matchers = [h["matcher"] for h in hooks["hooks"]["PreToolUse"]]
+        self.assertTrue(any("PowerShell" in m.split("|") for m in matchers), matchers)
+
+
+class AntigravityTests(GuardTestBase):
+    """The Antigravity entry must always exit 0 and answer on stdout."""
+
+    def call(self, name, args, conversation="s1", root_conversation="s1"):
+        return {
+            "toolCall": {"name": name, "args": args},
+            "conversationId": conversation, "rootConversationId": root_conversation,
+            "cwd": str(self.root), "workspacePaths": [str(self.root)],
+        }
+
+    def run_cmd(self, command, **kw):
+        return self.call("run_command", {"CommandLine": command}, **kw)
+
+    def mcp(self, tool, server="hpm", **kw):
+        return self.call("call_mcp_tool", {"ServerName": server, "ToolName": tool, "Arguments": {}}, **kw)
+
+    def reason(self, payload, env=None):
+        return ga.evaluate(payload, env=env or {}, shell="powershell")
+
+    def hook(self, stdin: str, script: Path | None = None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTIGRAVITY"))}
+        r = subprocess.run([sys.executable, str(script or HOOKS_DIR / "guard_antigravity.py")],
+                           input=stdin.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=env, cwd=str(PLUGIN_ROOT), timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        return json.loads(r.stdout.decode("ascii"))
+
+    def test_flash_denied_and_normal_command_allowed(self):
+        self.add_session("s1")
+        self.assertIn("run_tool", self.reason(self.run_cmd("openocd -f x")))
+        self.assertIsNone(self.reason(self.run_cmd("cmake --build build")))
+        out = self.hook(json.dumps(self.run_cmd("openocd -f x")))
+        self.assertEqual(out["decision"], "deny")
+        self.assertTrue(out["reason"])
+        self.assertEqual(self.hook(json.dumps(self.run_cmd("git status"))), {})
+
+    def test_mcp_names(self):
+        self.add_session("s1")
+        for tool in ("openocd_flash", "openocd.flash", "rom_erase_chip", "rom.write_memory"):
+            with self.subTest(tool=tool):
+                self.assertTrue(self.reason(self.mcp(tool)))
+        for tool in ("device_list", "device.list", "search_docs"):
+            with self.subTest(tool=tool):
+                self.assertIsNone(self.reason(self.mcp(tool)))
+
+    def test_mcp_readonly_matches_without_server_prefix(self):
+        self.add_session("s1")
+        self.add_verify(data={})
+        self.assertTrue(self.reason(self.mcp("mfg_get")))
+        self.add_verify(data={"mcp_readonly": [{"tool": "mcp__plugin_x__mfg_get", "reason": "只查询"}]})
+        self.assertIsNone(self.reason(self.mcp("mfg_get")))
+        self.assertIsNone(self.reason(self.mcp("mfg.get")))
+
+    def test_subagent_is_covered_by_root_conversation(self):
+        self.add_session("s1")
+        self.assertTrue(self.reason(self.run_cmd("openocd -f x", conversation="child-9")))
+
+    def test_scope(self):
+        # 没有任何标记的项目
+        self.assertIsNone(self.reason(self.run_cmd("openocd -f x")))
+        # 有方案目录，但会话标记属于别的对话
+        self.add_session("other")
+        self.assertIsNone(self.reason(self.run_cmd("openocd -f x")))
+
+    def test_other_tools_are_ignored(self):
+        self.add_session("s1")
+        self.assertIsNone(self.reason(self.call("write_file", {"content": "openocd -f x"})))
+
+    def test_internal_error_still_answers(self):
+        broken = self.dir / "hooks"
+        broken.mkdir()
+        shutil.copy(HOOKS_DIR / "guard_antigravity.py", broken)
+        (broken / "guard_debug_tools.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+        script = broken / "guard_antigravity.py"
+        self.assertEqual(self.hook(json.dumps(self.run_cmd("openocd -f x")), script)["decision"], "deny")
+        self.assertEqual(self.hook(json.dumps(self.run_cmd("git status")), script), {})
+
+    def test_bad_stdin_still_answers(self):
+        self.assertEqual(self.hook("not json openocd -f x")["decision"], "deny")
+        self.assertEqual(self.hook("not json"), {})
+        self.assertEqual(self.hook(""), {})
+
+    def test_registration(self):
+        hooks = json.loads((PLUGIN_ROOT / "hooks.json").read_text(encoding="utf-8"))
+        entry = hooks["embstack-guard"]["PreToolUse"][0]
+        for name in ("run_command", "call_mcp_tool"):
+            self.assertIn(name, entry["matcher"].split("|"))
+        self.assertIn("hooks/guard_antigravity.py", entry["hooks"][0]["command"])
 
 
 if __name__ == "__main__":

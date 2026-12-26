@@ -387,5 +387,57 @@ class TestRemove(SetupRulesBase):
         self.assertFalse(self.rules_path.exists())
 
 
+class TestAntigravity(SetupRulesBase):
+    HARNESS = ("--harness", "antigravity")
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.base / "gemini" / "config"
+        (self.config / "rules").mkdir(parents=True)
+        self.rules_path = self.config / "rules" / "embstack.md"
+
+    def test_preview_apply_status_remove(self):
+        rc, data, err = self.preview({"rules_content": RULES_TEXT}, extra=self.HARNESS)
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.run_cli("apply", "--plan-id", data["plan_id"], "--config-dir", str(self.config),
+                                    *self.HARNESS)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.rules_path.read_text(encoding="utf-8"),
+                         "---\ntrigger: always_on\n---\n\n" + RULES_TEXT)
+        rc, out, err = self.run_cli(*self.HARNESS, "status", "--config-dir", str(self.config))
+        self.assertEqual(rc, 0, err)
+        status = json.loads(out)
+        self.assertEqual((status["harness"], status["rules_version"]), ("antigravity", "1"))
+        rc, out, err = self.run_cli("remove", "--config-dir", str(self.config), *self.HARNESS)
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse(self.rules_path.exists())
+
+    def test_rerun_with_same_content_is_unchanged(self):
+        self.rules_path.write_bytes(("---\ntrigger: always_on\n---\n\n" + RULES_TEXT).encode("utf-8"))
+        rc, data, err = self.preview({"rules_content": RULES_TEXT}, extra=self.HARNESS)
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(data["rules_changed"], data)
+
+    def test_settings_allow_rejected(self):
+        rc, _data, err = self.preview({"rules_content": RULES_TEXT, "settings_allow": ["Edit(.agents/plans/**)"]},
+                                      extra=self.HARNESS)
+        self.assertEqual(rc, 2)
+        self.assertIn("settings_allow", err)
+
+    def test_oversized_rules_warn(self):
+        rc, data, err = self.preview({"rules_content": RULES_TEXT + "长" * 9000}, extra=self.HARNESS)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(any("24000" in w for w in data["warnings"]), data["warnings"])
+
+    def test_conflicts_come_from_agents_md_not_claude_md(self):
+        (self.project / "AGENTS.md").write_text("- 未同意前不允许修改文件。\n", encoding="utf-8")
+        rc, out, err = self.run_cli("status", "--config-dir", str(self.config), "--project-root", str(self.project),
+                                    *self.HARNESS)
+        self.assertEqual(rc, 0, err)
+        text = json.dumps(json.loads(out), ensure_ascii=False)
+        self.assertIn("AGENTS.md", text)
+        self.assertNotIn("CLAUDE.md", text)
+
+
 if __name__ == "__main__":
     unittest.main()

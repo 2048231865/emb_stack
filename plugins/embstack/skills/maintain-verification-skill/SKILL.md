@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # 维护验证技能
 
-本技能靠 Read 加载。插件根 = 本文件所在目录上推两级（`skills/maintain-verification-skill/` → 插件根）；不确定时运行 `python <插件根>/scripts/resolve_plugin_root.py`。先按绝对路径 Read [`<插件根>/docs/harness/claude-code.md`](../../docs/harness/claude-code.md) 一次。涉及合同、`run_tool.py`、身份降级与不可逆动作的细则见 [`<插件根>/skills/embedded-mode/references/execution.md`](../embedded-mode/references/execution.md)。
+本技能靠 Read 加载。插件根 = 本文件所在目录上推两级（`skills/maintain-verification-skill/` → 插件根）；不确定时运行 `python <插件根>/scripts/resolve_plugin_root.py`。先按绝对路径 Read [`<插件根>/docs/harness/index.md`](../../docs/harness/index.md) 一次。涉及合同、`run_tool.py`、身份降级与不可逆动作的细则见 [`<插件根>/skills/embedded-mode/references/execution.md`](../embedded-mode/references/execution.md)。
 
 项目代码变了，验证技能和 features 卡片就会过期。这个技能是 **create-verification-skill** 生成的 `verify-<target>`（或任何带 features 卡片的项目验证技能）的维护循环。维护粒度是 feature 而不是每句话：每个 feature 文件既从源码核对，也实跑一次。不建分支，不发起合并请求。
 

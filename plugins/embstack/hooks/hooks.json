@@ -1,9 +1,9 @@
 {
-  "description": "emb_stack guards: PreToolUse blocks direct flashing/debug tool use outside run_tool.py (Bash + MCP), and SessionStart(compact) reminds the model to re-read the current plan and skill files.",
+  "description": "emb_stack guards: PreToolUse blocks direct flashing/debug tool use outside run_tool.py (Bash, PowerShell, MCP), and SessionStart(compact) reminds the model to re-read the current plan and skill files.",
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",

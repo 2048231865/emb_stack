@@ -2,6 +2,9 @@
 """embstack setup_rules.py — setup-embstack 的差异、备份、原子写入与 settings.json 合并。
 
 配置目录：--config-dir DIR > 环境 CLAUDE_CONFIG_DIR > ~/.claude。
+--harness antigravity：默认配置目录改为 ~/.gemini/config；写入时自动加 `trigger: always_on`
+头部（没有合法 trigger 的规则会被静默丢弃）；不支持 settings_allow。apply、remove
+也要带同样的 --harness，否则找不到待执行记录。
 落点：<config_dir>/rules/embstack.md；备份：<config_dir>/embstack-backup/<plan_id>/（绝不落在 rules/ 下）。
 
 子命令（接口约定，供 setup-embstack 技能调用）：
@@ -68,9 +71,16 @@ def now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def resolve_config_dir(arg=None) -> Path:
+HARNESSES = ("claude-code", "antigravity")
+ANTIGRAVITY_FRONTMATTER = "---\ntrigger: always_on\n---\n\n"
+ANTIGRAVITY_RULE_MAX_BYTES = 24000
+
+
+def resolve_config_dir(arg=None, harness: str = "claude-code") -> Path:
     if arg:
         return Path(arg).expanduser().absolute()
+    if harness == "antigravity":
+        return (Path.home() / ".gemini" / "config").absolute()
     env = os.environ.get("CLAUDE_CONFIG_DIR")
     if env:
         return Path(env).expanduser().absolute()
@@ -198,7 +208,7 @@ def _scan_settings(path: Path, candidates: list) -> None:
                                    "reason": "权限放宽：不应放行 .agents/local/（含合同摘要与探针锁）"})
 
 
-def collect_conflict_candidates(config_dir: Path, project_dir: Path | None = None):
+def collect_conflict_candidates(config_dir: Path, project_dir: Path | None = None, harness: str = "claude-code"):
     candidates = []
     rules_dir = config_dir / "rules"
     if rules_dir.is_dir():
@@ -209,10 +219,16 @@ def collect_conflict_candidates(config_dir: Path, project_dir: Path | None = Non
                 _scan_text_file(f, candidates)
         except OSError:
             pass
+    proj = project_dir or Path.cwd()
+    if harness == "antigravity":
+        for folder in (config_dir, config_dir.parent, proj):
+            for name in ("AGENTS.md", "GEMINI.md"):
+                if (folder / name).is_file():
+                    _scan_text_file(folder / name, candidates)
+        return candidates, []
     for claude_md in (config_dir / "CLAUDE.md",):
         if claude_md.is_file():
             _scan_text_file(claude_md, candidates)
-    proj = project_dir or Path.cwd()
     proj_claude = proj / "CLAUDE.md"
     if proj_claude.is_file() and not is_within(proj_claude, config_dir):
         _scan_text_file(proj_claude, candidates)
@@ -227,19 +243,21 @@ def collect_conflict_candidates(config_dir: Path, project_dir: Path | None = Non
 
 
 def cmd_status(args) -> int:
-    cfg = resolve_config_dir(args.config_dir)
+    cfg = resolve_config_dir(args.config_dir, args.harness)
     rp = rules_path_of(cfg)
     exists = rp.is_file()
     version = None
     if exists:
         try:
-            first = read_text(rp).splitlines()[0] if rp.stat().st_size else ""
-            m = RULES_VERSION_RE.search(first)
+            head = "\n".join(read_text(rp).splitlines()[:6])  # Antigravity 的文件前面有头部
+            m = RULES_VERSION_RE.search(head)
             version = m.group(1) if m else None
         except OSError:
             pass
-    candidates, settings_paths = collect_conflict_candidates(cfg, Path(args.project_root) if args.project_root else None)
+    candidates, settings_paths = collect_conflict_candidates(
+        cfg, Path(args.project_root) if args.project_root else None, args.harness)
     out = {
+        "harness": args.harness,
         "config_dir": str(cfg),
         "rules_path": str(rp),
         "rules_exists": exists,
@@ -329,12 +347,15 @@ def _invalidate_all_pending(backup_root: Path) -> None:
 
 
 def cmd_preview(args) -> int:
-    cfg = resolve_config_dir(args.config_dir)
+    cfg = resolve_config_dir(args.config_dir, args.harness)
     spec_path = Path(args.spec)
     try:
         spec = _load_spec(spec_path)
     except ValueError as exc:
         print(f"setup_rules preview: {exc}", file=sys.stderr)
+        return 2
+    if args.harness == "antigravity" and spec["settings_allow"]:
+        print("setup_rules preview: antigravity 没有对应的 settings.json 放行项，请去掉 settings_allow", file=sys.stderr)
         return 2
     rp = rules_path_of(cfg)
     rules_dir = rp.parent
@@ -373,6 +394,11 @@ def cmd_preview(args) -> int:
     rules_existed, rules_sha = backup_target(rp, "embstack.md")
     old_rules = read_text(rp) if rules_existed else ""
     new_rules = spec["rules_content"]
+    if args.harness == "antigravity":
+        new_rules = ANTIGRAVITY_FRONTMATTER + new_rules
+        size = len(new_rules.encode("utf-8"))
+        if size > ANTIGRAVITY_RULE_MAX_BYTES:
+            warnings.append(f"规则文件 {size} 字节，超过 Antigravity 单文件上限 {ANTIGRAVITY_RULE_MAX_BYTES}，超出部分会被截断，请精简")
     rules_changed = (not rules_existed) or (old_rules != new_rules)
     rules_diff = unified_diff(old_rules, new_rules, str(rp) + ("" if rules_existed else " (new)"), str(rp))
 
@@ -445,7 +471,8 @@ def cmd_preview(args) -> int:
     else:
         settings_out["path"] = str(settings_path)
 
-    candidates, _sp = collect_conflict_candidates(cfg, Path(args.project_root) if args.project_root else None)
+    candidates, _sp = collect_conflict_candidates(
+        cfg, Path(args.project_root) if args.project_root else None, args.harness)
 
     pending = {
         "plan_id": plan_id,
@@ -501,7 +528,7 @@ def _fail_commit(backup_dir: Path | None, plan_id: str, message: str) -> int:
 
 
 def cmd_commit(args) -> int:
-    cfg = resolve_config_dir(args.config_dir)
+    cfg = resolve_config_dir(args.config_dir, args.harness)
     plan_id = args.plan_id
     backup_root = backup_root_of(cfg)
     backup_dir = backup_root / plan_id
@@ -631,7 +658,7 @@ def cmd_commit(args) -> int:
 
 
 def cmd_remove(args) -> int:
-    cfg = resolve_config_dir(args.config_dir)
+    cfg = resolve_config_dir(args.config_dir, args.harness)
     rp = rules_path_of(cfg)
     removed = False
     if rp.is_file():
@@ -689,6 +716,7 @@ def build_parser():
     p = argparse.ArgumentParser(prog="setup_rules.py", description="embstack setup 规则写入工具")
     p.add_argument("--config-dir", default=None, help="配置目录（默认 CLAUDE_CONFIG_DIR 或 ~/.claude）")
     p.add_argument("--project-root", default=None)
+    p.add_argument("--harness", choices=HARNESSES, default="claude-code", help="规则写给哪个 harness")
     sub = p.add_subparsers(dest="cmd")
 
     ps = sub.add_parser("status")
@@ -711,6 +739,8 @@ def build_parser():
     p_rm = sub.add_parser("remove", help="删除 embstack.md 并列出 apply 留下的备份与可回退文件",
                           description="删除 embstack.md；列出 apply 留下的备份与可回退文件")
     p_rm.add_argument("--config-dir", default=argparse.SUPPRESS)
+    for one in (ps, pp, p_ap, p_co, p_rm):
+        one.add_argument("--harness", choices=HARNESSES, default=argparse.SUPPRESS)
     return p
 
 

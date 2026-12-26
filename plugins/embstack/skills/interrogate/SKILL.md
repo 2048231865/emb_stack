@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Interrogate
 
-To run another skill that this one names, read its `SKILL.md` under the plugin's `skills/` folder and follow it. Do not use the `Skill` tool. [The Claude Code notes](../../docs/harness/claude-code.md) cover tools, models, and paths.
+To run another skill that this one names, read its `SKILL.md` under the plugin's `skills/` folder and follow it. Do not use the `Skill` tool. [The harness notes](../../docs/harness/index.md) map tools, models, and paths to the harness you run in.
 
 Adversaries try to break a change or a design. A finding survives only when a run proves it. Report the findings. Do not apply fixes.
 

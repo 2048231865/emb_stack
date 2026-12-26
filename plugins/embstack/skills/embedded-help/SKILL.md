@@ -24,7 +24,7 @@ disable-model-invocation: true
 
 会改变答案的环境状态，只在相关时提一句：
 
-- 没有 `~/.claude/rules/embstack.md` 说明还没跑过 `/embstack:setup-embstack`，各角色用技能默认的模型与 effort。
+- 没有全局规则文件 `~/.claude/rules/embstack.md`（Antigravity 是 `~/.gemini/config/rules/embstack.md`）说明还没跑过 `/embstack:setup-embstack`，各角色用技能默认的模型与 effort。
 - 项目里没有 `verify-<target>` 技能：AI 没有脚本化手段驱动板子或上位机来证明改动；提到"要证明改动真的有效"时建议 `/embstack:create-verification-skill`。
 - 项目里没有正式验证技能：测试碰不到的竞态、不变量没人查；问到这类问题时提 `/embstack:create-formal-verification-skill`；已有一份且它覆盖的代码在记录的同步提交之后改过，提到 `/embstack:maintain-formal-verification-skill`。
 
@@ -35,7 +35,7 @@ disable-model-invocation: true
 
 ## 安装与配置
 
-1. `/plugin marketplace add <仓库路径>`，再 `/plugin install embstack@<marketplace>`。
+1. Claude Code：`/plugin marketplace add <仓库路径>`，再 `/plugin install embstack@<marketplace>`。Antigravity：`agy plugin install <仓库路径>/plugins/embstack`，详见 [Antigravity 说明](../../docs/harness/antigravity.md)。
 2. 跑 `/embstack:setup-embstack`。它会检查环境（Python、Git、bash/Git Bash）、配各角色的模型与推理预算、写全局规则 `~/.claude/rules/embstack.md`（协作规范、方案阶段可写文件清单、模型路由）。规则对新会话生效。它会问一次要不要给当前项目生成验证技能。
 3. 新开会话，用 `/embstack:embedded-mode` 加需求和验收标准开始一个任务。
 

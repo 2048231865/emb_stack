@@ -1002,6 +1002,10 @@ def create_contract(ctx: Ctx, slug: str, target: str, target_kind: str, approval
 # ---------------------------------------------------------------------------
 
 
+# Antigravity 的子代理有自己的会话 ID，ROOT 指向主会话，和会话标记对应的是 ROOT。
+SESSION_ENV_VARS = ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID")
+
+
 def look_like_session_id(val) -> bool:
     if not isinstance(val, str):
         return False
@@ -1028,8 +1032,10 @@ def resolve_session(ctx: Ctx):
             is_child = True
             if payload.get("parent_session_id"):
                 parent = str(payload.get("parent_session_id"))
-    elif env.get("CLAUDE_CODE_SESSION_ID"):
-        sid = str(env.get("CLAUDE_CODE_SESSION_ID")).strip()
+    elif any(env.get(v) for v in SESSION_ENV_VARS):
+        # 从一个 harness 里启动另一个时，两边的变量会同时存在：优先用本项目有会话标记的那个。
+        ids = [str(env[v]).strip() for v in SESSION_ENV_VARS if env.get(v)]
+        sid = next((i for i in ids if (ctx.sessions_dir / f"{i}.json").is_file()), ids[0])
         source = "env"
     elif env.get("CLAUDE_CODE_HOST_SESSION_ID"):
         sid = str(env.get("CLAUDE_CODE_HOST_SESSION_ID")).strip()
@@ -1050,7 +1056,7 @@ def resolve_session(ctx: Ctx):
                     continue
         if files:
             files.sort(key=lambda x: x[0], reverse=True)
-            f = files[-1][1]
+            f = files[0][1]
             data = load_json(f)
             if isinstance(data, dict) and data.get("session_id"):
                 sid = str(data["session_id"])

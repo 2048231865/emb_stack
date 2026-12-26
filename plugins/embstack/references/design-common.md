@@ -2,7 +2,7 @@
 
 本文件是 `design-assisted`（AI 辅助开发）和 `design-wish`（AI 许愿）共用的完整流程。两个技能各自的 `SKILL.md` 只写差异；这里没写的规则两种模式都照办。
 
-加载方式：主代理用绝对路径 Read `<插件根>/skills/design-assisted/SKILL.md` 或 `<插件根>/skills/design-wish/SKILL.md`，插件根由 `resolve_plugin_root.py` 解析（也可从 SKILL.md 路径上推两级）。两个技能开头都要求先 Read 本文件（`<插件根>/references/design-common.md`），再按各自 `SKILL.md` 的差异执行。所有这些文件都靠 Read 加载，正文里不依赖技能变量。
+加载方式：主代理用绝对路径 Read `<插件根>/skills/design-assisted/SKILL.md` 或 `<插件根>/skills/design-wish/SKILL.md`，插件根由 `resolve_plugin_root.py` 解析（也可从 SKILL.md 路径上推两级）。两个技能开头都要求先 Read 本文件（`<插件根>/references/design-common.md`），再按各自 `SKILL.md` 的差异执行。所有这些文件都靠 Read 加载，正文里不依赖技能变量。先读一次 [harness 说明](../docs/harness/index.md)：正文用的是 Claude Code 的工具名和路径，在别的 harness 里按对照表换。
 
 这套流程只在通过 embedded-mode 或 design-* 进入方案阶段时生效。普通聊天不建文件。回复语言跟随用户（中文用户全程中文、说人话、术语给大白话对照），不在文档里堆裸序号。
 
@@ -11,7 +11,7 @@
 除创建/维护下面两个文件外，启动阶段只读：
 
 - `.agents/.gitignore`：不存在就创建；已有就补齐缺的行。内容固定为 `/contracts/`、`/evidence/`、`/local/`、`/plans/*/drafts/`、`/plans/*/research/`、`/plans/*/preview/`、`/plans/*/changes.md`。旧项目里残留的 `/plans/*/review.md` 行可以留着，不要求删除。前导 `/` 只匹配 `.agents/` 根，避免误忽略 verify 技能下的同名子目录。
-- `.agents/local/sessions/<session_id>.json`：本会话的会话标记，JSON 字段固定为 `session_id`、`project_root`（项目根绝对路径）、`slug`（当前方案 slug，定了才填）、`updated_at`；子会话若共享父会话标记可在父标记里加 `child_sessions` 数组。`session_id` 取环境变量 `CLAUDE_CODE_SESSION_ID`；拿不到就写 `unknown` 并在汇报里说明。压缩提醒 hook 和守卫按这些键名读取，不要改名。不会覆盖别的会话的标记。压缩后用这个文件找回当前方案。
+- `.agents/local/sessions/<session_id>.json`：本会话的会话标记，JSON 字段固定为 `session_id`、`project_root`（项目根绝对路径）、`slug`（当前方案 slug，定了才填）、`updated_at`；子会话若共享父会话标记可在父标记里加 `child_sessions` 数组。`session_id` 取环境变量 `CLAUDE_CODE_SESSION_ID`，Antigravity 里取 `ANTIGRAVITY_ROOT_CONVERSATION_ID`；拿不到就写 `unknown` 并在汇报里说明。压缩提醒 hook 和守卫按这些键名读取，不要改名。不会覆盖别的会话的标记。压缩后用这个文件找回当前方案。
 
 然后：
 

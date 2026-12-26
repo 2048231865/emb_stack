@@ -6,11 +6,11 @@ disable-model-invocation: true
 
 # Embedded mode
 
-本技能靠 Read 加载。插件根 = 本文件所在目录上推两级（`skills/embedded-mode/` → 插件根）；不确定时运行 `python <插件根>/scripts/resolve_plugin_root.py`。本文件里的相对路径都相对本 SKILL.md 所在目录。
+本技能靠 Read 加载。插件根 = 本文件所在目录上推两级（`skills/embedded-mode/` → 插件根）；不确定时运行 `python <插件根>/scripts/resolve_plugin_root.py`。本文件里的相对路径都相对本 SKILL.md 所在目录。先读一次 [harness 说明](../../docs/harness/index.md)：正文用的是 Claude Code 的工具名和路径，在别的 harness 里按对照表换。
 
 ## 启动检查（每次都做，先于任何动作）
 
-1. 创建/维护 `.agents/.gitignore`（内容：`/contracts/`、`/evidence/`、`/local/`、`/plans/*/drafts/`、`/plans/*/research/`、`/plans/*/preview/`、`/plans/*/changes.md`），写本会话标记 `.agents/local/sessions/<session_id>.json`（JSON 字段固定为 `session_id`、`project_root`、`slug`、`updated_at`，键名不要改，压缩提醒 hook 和守卫按这些键读取；`session_id` 取环境变量 `CLAUDE_CODE_SESSION_ID`，拿不到写 `unknown` 并说明）。交接进来时 slug 已经给定，直接写进标记，不再问用户。
+1. 创建/维护 `.agents/.gitignore`（内容：`/contracts/`、`/evidence/`、`/local/`、`/plans/*/drafts/`、`/plans/*/research/`、`/plans/*/preview/`、`/plans/*/changes.md`），写本会话标记 `.agents/local/sessions/<session_id>.json`（JSON 字段固定为 `session_id`、`project_root`、`slug`、`updated_at`，键名不要改，压缩提醒 hook 和守卫按这些键读取；`session_id` 取环境变量 `CLAUDE_CODE_SESSION_ID`，Antigravity 里取 `ANTIGRAVITY_ROOT_CONVERSATION_ID`，拿不到写 `unknown` 并说明）。交接进来时 slug 已经给定，直接写进标记，不再问用户。
 2. 枚举 `.agents/plans/*/state.json`，按状态路由：
    - `approved` / `executing` 且 `plan.md` 哈希与 `plan_sha256` 匹配 → 进入执行（`approved` 先写 `state.json` 为 `executing` 并提交，这是门禁点）。
    - `approved` / `executing` 但哈希不匹配 → 停下，请用户重新批准或回滚；这一条优先于 safety 哈希检查。
@@ -23,7 +23,7 @@ disable-model-invocation: true
 5. 克隆/换机后 state 是 `approved`/`executing` 但本机无合同（`.agents/contracts/active/<slug>.json`）：`hardware` 目标暂停、软件工作继续，口头重新授权后用 `run_tool.py --create --slug <slug> --approval-words "<用户授权原话摘要>"` 生成合同；`software` 目标本来不需要合同，继续。
 6. 当前若是 plan 权限模式，请用户切到允许写文件的模式再继续。
 
-角色模型/effort 读 `~/.claude/rules/embstack.md`；文件或对应角色缺失时用本文件与 `worker.md` 的默认值。`inherit` 表示省略 model。effort 只在工具 schema 提供时传。
+角色模型/effort 读 `~/.claude/rules/embstack.md`；文件或对应角色缺失时用本文件与 `worker.md` 的默认值。`inherit` 表示省略 model。effort 只在工具 schema 提供时传。Antigravity 里角色行还可以写成 `<后端>:<模型>`，派法见 harness 说明。
 
 ## 执行阶段怎么走
 
@@ -39,6 +39,7 @@ disable-model-invocation: true
 - 只读评审用的子代理（`arena`/`interrogate` 用）用 `general-purpose` 加只读 brief，模型按 rules 文件的“方案与判断”角色；探索/调研子代理按 rules 文件的角色选模型。
 - 每次派子代理时向用户简单回报它的 model 和 effort。
 - 并行：没有写冲突的任务可并行派多个；有共享文件或共享板子的任务串行。板级动作受 `run_tool.py` 的 target 动作锁保护，同一 target 同一时刻只跑一个板级动作。
+- 经外部 CLI（如 `codex`、`claude -p`、`agy`）派出的子代理不经过本插件的守卫，不给它们板级动作，只派写代码、编译、调研和评审。
 
 ## Playbooks
 

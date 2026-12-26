@@ -13,6 +13,7 @@
 - 残留字符串（pstack-models、agent-transcripts、.cursor、PR/gh/worktree 等词边界正则、已删/改名技能名、裸技能名）
 - 被 Read 加载的技能正文禁用 skill 变量与 allowed-tools
 - design-common 共享引用
+- 各 harness 的清单、hook、子代理定义、对照表齐全且一致
 - .agents/plans/<slug>/ 目录结构、state.json、plan.md 安全包络围栏
 - verify.json（schema_version、target_kind、tool_sha256、safety、actions、hazard 分类、标准动作、白名单差集）
 - docs/schemas/*.schema.json 的基本结构
@@ -66,12 +67,40 @@ REQUIRED_PLUGIN_FILES = [
     "scripts/check_contract.py", "scripts/setup_rules.py", "scripts/resolve_plugin_root.py",
     "hooks/hooks.json", "hooks/guard.sh", "hooks/guard_debug_tools.py",
     "hooks/compact_reminder.py",
-    "agents/embedded-agent.md",
     "references/design-common.md",
-    "docs/harness/claude-code.md",
+    "docs/harness/index.md",
 ]
 REQUIRED_REPO_FILES = [".claude-plugin/marketplace.json", "LICENSE"]
 REQUIRED_DIRS = ["docs/schemas"]
+
+# 每个 harness 一层薄壳。新增 harness 时在这里登记一行，检查会要求对应文件齐全。
+# doc_terms：技能正文里出现、但不是该 harness 原生叫法的写法，对照表里必须有。
+SKILL_BASE_TERMS = ["Task", "AskQuestion", "generalPurpose", "readonly: true"]
+CLAUDE_TERMS = [
+    "Bash", "Read", "Glob", "Grep", "Agent", "subagent_type", "general-purpose", "Explore",
+    "AskUserQuestion", "WebSearch", "WebFetch", "mcp__", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR",
+    "~/.claude/rules/embstack.md", "~/.claude/CLAUDE.md", "~/.claude/skills/", ".claude/skills/",
+    "~/.claude/projects/", "settings.json", "installed_plugins.json",
+]
+HARNESSES = {
+    "claude-code": {
+        "manifest": ".claude-plugin/plugin.json",
+        "hooks": "hooks/hooks.json",
+        "agent": "harness/claude-code/agents/embedded-agent.md",
+        "doc": "docs/harness/claude-code.md",
+        "doc_terms": SKILL_BASE_TERMS,
+        "agent_needs_tools": False,
+    },
+    "antigravity": {
+        "manifest": ".antigravity-plugin/plugin.json",
+        "hooks": "hooks.json",
+        "agent": "agents/embedded-agent.md",
+        "doc": "docs/harness/antigravity.md",
+        "doc_terms": SKILL_BASE_TERMS + CLAUDE_TERMS,
+        "agent_needs_tools": True,  # 不写 tools 的子代理没有执行命令和写文件的工具
+    },
+}
+HOOK_SCRIPT_RE = re.compile(r"hooks/[A-Za-z0-9_]+\.(?:py|sh)")
 
 TEXT_SUFFIXES = {".md", ".py", ".sh", ".json", ".jsonc", ".ts", ".mjs", ".js", ".cmd", ".bat", ".yml", ".yaml", ".txt"}
 SKIP_DIR_NAMES = {".git", "node_modules", "__pycache__", ".venv", "venv"}
@@ -405,6 +434,75 @@ def check_design_common(plugin_root: Path) -> Result:
     return r
 
 
+def _term_re(term: str) -> re.Pattern[str]:
+    head = r"(?<![A-Za-z0-9_])" if term[0].isalnum() else ""
+    tail = r"(?![A-Za-z0-9_])" if term[-1].isalnum() else ""
+    return re.compile(head + re.escape(term) + tail)
+
+
+def check_harnesses(repo_root: Path) -> Result:
+    """每个 harness 的薄壳齐全，并且彼此没有漂移。"""
+    r = Result()
+    plugin = repo_root / "plugins" / PLUGIN_DIR_NAME
+    versions: dict[str, Any] = {}
+    bodies: dict[str, str] = {}
+    corpus = "\n".join(read_text(p) or "" for d in ("skills", "references")
+                       for p in iter_text_files(plugin / d) if p.suffix.lower() == ".md")
+    index = read_text(plugin / "docs" / "harness" / "index.md") or ""
+    for name, h in HARNESSES.items():
+        missing = [h[k] for k in ("manifest", "hooks", "agent", "doc") if not (plugin / h[k]).is_file()]
+        for rel in missing:
+            r.err(f"harness {name} 缺少文件：plugins/embstack/{rel}")
+        if missing:
+            continue
+        try:
+            manifest = json.loads((plugin / h["manifest"]).read_text(encoding="utf-8"))
+            hooks_text = json.dumps(json.loads((plugin / h["hooks"]).read_text(encoding="utf-8")))
+        except ValueError as e:
+            r.err(f"harness {name} 的清单或 hook 不是合法 JSON：{e}")
+            continue
+        if manifest.get("name") != PLUGIN_DIR_NAME:
+            r.err(f"{h['manifest']}: name 应为 embstack，实际 {manifest.get('name')!r}")
+        versions[h["manifest"]] = manifest.get("version")
+        scripts = set(HOOK_SCRIPT_RE.findall(hooks_text))
+        if not scripts:
+            r.err(f"{h['hooks']}: 没有指向 hooks/ 下的脚本")
+        for rel in sorted(scripts):
+            if not (plugin / rel).is_file():
+                r.err(f"{h['hooks']}: 指向的脚本不存在：{rel}")
+        text = normalize_newlines((plugin / h["agent"]).read_text(encoding="utf-8"))
+        fm, body = parse_frontmatter(text)
+        bodies[h["agent"]] = body.strip()
+        if h["agent_needs_tools"]:
+            head = text[:len(text) - len(body)]
+            if not re.search(r"^tools:\s*(?:\n\s+-\s*\S+|\[\s*\S)", head, re.MULTILINE):
+                r.err(f"{h['agent']}: 必须列出 tools，否则子代理不能执行命令和写文件")
+            if "call_mcp_tool" in head:
+                r.err(f"{h['agent']}: tools 不能写 call_mcp_tool，写了子代理无法启动（MCP 工具会自动提供）")
+        elif fm is None:
+            r.err(f"{h['agent']}: 缺少 YAML frontmatter")
+        doc = read_text(plugin / h["doc"]) or ""
+        for term in h["doc_terms"]:
+            if _term_re(term).search(corpus) and term not in doc:
+                r.err(f"{h['doc']}: 技能正文用到 `{term}`，对照表里没有对应行")
+        if Path(h["doc"]).name not in index:
+            r.err(f"docs/harness/index.md 没有指向 {Path(h['doc']).name}")
+    market = repo_root / ".claude-plugin" / "marketplace.json"
+    try:
+        data = json.loads(market.read_text(encoding="utf-8"))
+        versions["marketplace.json metadata"] = (data.get("metadata") or {}).get("version")
+        for p in data.get("plugins") or []:
+            if isinstance(p, dict) and p.get("name") == PLUGIN_DIR_NAME:
+                versions["marketplace.json plugins"] = p.get("version")
+    except (OSError, ValueError):
+        pass  # check_structure 已经报过
+    if len(set(versions.values())) > 1:
+        r.err("版本号不一致：" + "，".join(f"{k}={v}" for k, v in versions.items()))
+    if len(set(bodies.values())) > 1:
+        r.err("各 harness 的子代理定义正文不一致：" + "、".join(bodies))
+    return r
+
+
 def check_schemas(repo_root: Path) -> Result:
     r = Result()
     d = repo_root / "plugins" / PLUGIN_DIR_NAME / "docs" / "schemas"
@@ -432,8 +530,9 @@ def check_plugin(repo_root: Path) -> Result:
         r.extend(fn(repo_root) if fn is check_structure else fn(plugin_root))
     r.extend(scan_residuals(plugin_root, plugin_root))
     r.extend(check_schemas(repo_root))
+    r.extend(check_harnesses(repo_root))
     if r.ok:
-        r.note(f"插件结构、{len(SKILLS)} 个技能、frontmatter、残留字符串、变量禁令、设计技能共享引用均通过")
+        r.note(f"插件结构、{len(SKILLS)} 个技能、frontmatter、残留字符串、变量禁令、设计技能共享引用、{len(HARNESSES)} 个 harness 的适配层均通过")
     return r
 
 

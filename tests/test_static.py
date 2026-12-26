@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -680,6 +681,57 @@ class ResidueAndFrontmatterTests(StaticCheckTestBase):
         b = sc.canonical_json({"a": "中文", "b": 1})
         self.assertEqual(a, b)
         self.assertIn("中文", a)
+
+
+class HarnessTests(StaticCheckTestBase):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        self.plugin = self.repo / "plugins" / "embstack"
+        ignore = shutil.ignore_patterns("__pycache__", "node_modules")
+        shutil.copytree(PLUGIN_ROOT, self.plugin, ignore=ignore)
+        shutil.copytree(REPO_ROOT / ".claude-plugin", self.repo / ".claude-plugin")
+
+    def errors(self):
+        return "\n".join(sc.check_harnesses(self.repo).errors)
+
+    def replace(self, rel, old, new):
+        p = self.plugin / rel
+        text = p.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        p.write_text(text.replace(old, new), encoding="utf-8")
+
+    def test_repo_is_consistent(self):
+        self.assertEqual(self.errors(), "")
+
+    def test_version_drift(self):
+        p = self.plugin / ".antigravity-plugin" / "plugin.json"
+        d = json.loads(p.read_text(encoding="utf-8"))
+        d["version"] = "9.9.9"
+        p.write_text(json.dumps(d), encoding="utf-8")
+        self.assertIn("版本号不一致", self.errors())
+
+    def test_agent_body_drift_and_missing_tools(self):
+        p = self.plugin / "agents" / "embedded-agent.md"
+        original = p.read_text(encoding="utf-8")
+        p.write_text(original + "\n多出一句\n", encoding="utf-8")
+        self.assertIn("子代理定义正文不一致", self.errors())
+        p.write_text(original.replace("tools:\n", "x-tools:\n"), encoding="utf-8")
+        self.assertIn("必须列出 tools", self.errors())
+        p.write_text(original.replace("tools:\n", "tools:\n  - call_mcp_tool\n"), encoding="utf-8")
+        self.assertIn("不能写 call_mcp_tool", self.errors())
+
+    def test_hook_script_missing(self):
+        (self.plugin / "hooks" / "guard_antigravity.py").unlink()
+        self.assertIn("指向的脚本不存在：hooks/guard_antigravity.py", self.errors())
+
+    def test_term_missing_from_table(self):
+        self.replace("docs/harness/antigravity.md", "AskUserQuestion", "XX")
+        self.assertIn("`AskUserQuestion`，对照表里没有对应行", self.errors())
+
+    def test_missing_manifest(self):
+        (self.plugin / ".antigravity-plugin" / "plugin.json").unlink()
+        self.assertIn("harness antigravity 缺少文件", self.errors())
 
 
 class CliTests(StaticCheckTestBase):

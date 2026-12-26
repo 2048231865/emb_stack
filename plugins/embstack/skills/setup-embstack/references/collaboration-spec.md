@@ -1,6 +1,6 @@
 # embstack 全局规则模板（`~/.claude/rules/embstack.md`）
 
-本文件是 `setup-embstack` 写规则文件时使用的模板与填写说明。规则文件本身**不带 frontmatter**，第一行是版本标记注释，Claude Code 会在每个新会话自动加载它。若设置了 `CLAUDE_CONFIG_DIR`，下文所有 `~/.claude` 都替换为该目录。
+本文件是 `setup-embstack` 写规则文件时使用的模板与填写说明。规则文件正文**不带 frontmatter**，第一行是版本标记注释，Claude Code 会在每个新会话自动加载它。Antigravity 的落点是 `~/.gemini/config/rules/embstack.md`，需要的头部由 `setup_rules.py --harness antigravity` 自动加。若设置了 `CLAUDE_CONFIG_DIR`，下文所有 `~/.claude` 都替换为该目录。
 
 重跑 `/embstack:setup-embstack` 时覆盖整个 `embstack.md`；其他文件（`CLAUDE.md`、`settings.json`、其他规则文件）只在用户明确单次授权后，按预览里展示过的差异修改。
 
@@ -40,7 +40,7 @@
 
 ## 3. 子代理模型路由
 
-一行一个角色，`inherit` 表示继承父会话模型（调用子代理时省略 model）。只写实际可用的模型值；effort 只在工具 schema 支持时写。中转站环境下，如果模型名与上游不一致，以本机实际可用名称为准。
+一行一个角色，`inherit` 表示继承父会话模型（调用子代理时省略 model）。只写实际可用的模型值；effort 只在工具 schema 支持时写。中转站环境下，如果模型名与上游不一致，以本机实际可用名称为准。Antigravity 里的值写 `inherit`（用原生子代理）或 `<后端>:<模型>`（经外部 CLI 派出，后端是 `codex`、`claude`、`agy`；这类子代理不做板级动作）。
 
 ```
 # budget: {{budget_label}} ({{budget_effort}})

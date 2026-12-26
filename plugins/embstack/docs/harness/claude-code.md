@@ -1,6 +1,6 @@
 # embstack 在 Claude Code 里的安装与运行
 
-第一阶段只支持 Claude Code（桌面端和命令行，Windows 与 Linux）。下文的 `<插件根>` 指同时含有 `skills/`、`scripts/`、`hooks/`、`references/` 和 `docs/` 的目录。
+适用于 Claude Code 桌面端和命令行，Windows 与 Linux。其他 harness 见 [index.md](index.md)。下文的 `<插件根>` 指同时含有 `skills/`、`scripts/`、`hooks/`、`references/` 和 `docs/` 的目录。
 
 ## 安装
 
@@ -53,7 +53,7 @@
 
 | 事件 | 作用 |
 | --- | --- |
-| `PreToolUse`，`Bash` | `guard.sh` 调 `guard_debug_tools.py`，拦截绕开 `run_tool.py` 的烧录、擦除、调试命令 |
+| `PreToolUse`，`Bash`、`PowerShell` | `guard.sh` 调 `guard_debug_tools.py`，拦截绕开 `run_tool.py` 的烧录、擦除、调试命令 |
 | `PreToolUse`，`mcp__.*` | 同一个守卫，拦截会改变板子或探针状态的 MCP 工具 |
 | `SessionStart`，`compact` | `compact_reminder.py` 提示重读当前方案和正在用的技能 |
 

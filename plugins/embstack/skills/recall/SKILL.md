@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Recall
 
-In Claude Code, read [the Claude Code adapter](../../docs/harness/claude-code.md) once per session before you follow this skill. It maps the Cursor names in pstack skills to Claude Code.
+Read [the harness notes](../../docs/harness/index.md) once per session before you follow this skill. They map the tool, path, and model names used here to the harness you run in.
 
 **Before you start or resume work, you rebuild the user's recent working context and hand back a tight capsule of where things stand now and what to do next.**
 

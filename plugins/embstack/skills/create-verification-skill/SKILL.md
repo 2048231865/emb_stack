@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # 创建验证技能
 
-本技能靠 Read 加载。插件根 = 本文件所在目录上推两级（`skills/create-verification-skill/` → 插件根）；不确定时运行 `python <插件根>/scripts/resolve_plugin_root.py`。先按绝对路径 Read [`<插件根>/docs/harness/claude-code.md`](../../docs/harness/claude-code.md) 一次，了解工具、hook 与路径。
+本技能靠 Read 加载。插件根 = 本文件所在目录上推两级（`skills/create-verification-skill/` → 插件根）；不确定时运行 `python <插件根>/scripts/resolve_plugin_root.py`。先按绝对路径 Read [`<插件根>/docs/harness/index.md`](../../docs/harness/index.md) 一次，了解工具、hook 与路径。
 
 调用来源：
 

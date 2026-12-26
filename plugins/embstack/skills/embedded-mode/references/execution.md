@@ -59,7 +59,7 @@
 - 选链路：`link_mode=probe` 的动作，`supports_probe_sn`（动作级可覆盖）为真时传合同 `link_id`（为空则传空）；为假时运行前用 `probe_enum` 枚举：只枚举到一个就用它（与合同 `link_id` 有值且不一致则拒绝），零个或多个则拒绝并提示人工确认。`direct` 动作不枚举。
 - 其他校验：方案状态、合同存在且未 revoked、不在 `identity_hold`、合同摘要一致、safety 哈希一致、target 动作锁（原探针 SN 锁，按 target 互斥，不依赖探针存在）、`verify.json.tool_sha256` 与当前 `run_tool.py` 一致（不一致硬阻断，提示运行 maintain-verification-skill 重绑）、`protocol_sha256`（不一致警告并记录）、会话来源、动作登记与脚本 sha256、`depends_on` 与参数限值、`protection_check`。
 - `software` target 跳过方案状态、合同、safety 哈希、动作锁与 UID/链路标识校验，仍做 `tool_sha256`、会话来源、动作登记、脚本 sha256、`depends_on` 与参数限值校验；`protocol_sha256` 若存在仍按警告处理。
-- 会话来源：hook 用 stdin JSON 的 `session_id`；主代理/子代理执行 `run_tool` 时取环境 `CLAUDE_CODE_SESSION_ID`，环境有 `CLAUDE_CODE_CHILD_SESSION`（或 stdin 标明子会话）则视为父会话的一部分；环境无会话 id 时取 `.agents/local/sessions/` 下最近更新的一份并记日志，一份都没有则拒绝硬件动作。
+- 会话来源：hook 用 stdin JSON 里的会话 ID；主代理/子代理执行 `run_tool` 时取环境 `CLAUDE_CODE_SESSION_ID` 或 `ANTIGRAVITY_ROOT_CONVERSATION_ID`，两个都有时用本项目有会话标记的那个；环境有 `CLAUDE_CODE_CHILD_SESSION`（或 stdin 标明子会话）则视为父会话的一部分；环境无会话 id 时取 `.agents/local/sessions/` 下最近更新的一份并记日志，一份都没有则拒绝硬件动作。
 - target 动作锁：`.agents/local/locks/<target>.lock`，owner + 时间戳 + 心跳；TTL 大于单动作最大超时（默认 30 分钟，可在 `verify.json` 配置）；每次调用续期；过期且无心跳可接管并记日志。
 - 未设置即 absent：没有 `verify.json` 或没登记该动作时，`run_tool` 明确报 absent，不执行替代操作。
 - 动作前后声明了 `protection_check` 的由 `run_tool` 检查；触发则立即调用已登记的 `safe_stop`；`safe_stop` 失败则停止全部硬件动作并要求人工立即断电。

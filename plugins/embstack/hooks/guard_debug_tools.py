@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""emb_stack PreToolUse guard (Bash + MCP).
+"""emb_stack PreToolUse guard: decision core plus the Claude Code entry.
 
-Invoked by hooks/guard.sh with the Claude Code hook JSON on stdin:
-    {"session_id": "...", "tool_name": "Bash" | "mcp__server__tool",
+The decision core (resolve_scope, evaluate_command, evaluate_mcp) knows nothing
+about a harness.  Each harness has a thin entry that translates its hook
+protocol: evaluate_payload/main here for Claude Code, guard_antigravity.py for
+Antigravity.
+
+Claude Code: invoked by hooks/guard.sh with the hook JSON on stdin:
+    {"session_id": "...", "tool_name": "Bash" | "PowerShell" | "mcp__server__tool",
      "tool_input": {...}, "cwd": "..."}
 
 Exit codes follow the Claude Code PreToolUse hook protocol:
@@ -56,6 +61,11 @@ PLUGIN_BOARD_FLAGS = {
 
 MAX_DEPTH = 8
 
+SESSION_ENV_VARS = (
+    "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID",
+    "ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID",
+)
+
 # ---------------------------------------------------------------------------
 # Scope
 # ---------------------------------------------------------------------------
@@ -107,7 +117,9 @@ def session_marker_matches(root: Path, session_id: str | None, env: dict) -> boo
         return True  # no session id at all -> project marker decides
     sessions_dir = root / ".agents" / "local" / "sessions"
     candidates = [session_id]
-    for var in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID"):
+    # One harness can start another one's CLI as an external subagent; the child
+    # inherits the parent's variables and stays under the parent's marker.
+    for var in SESSION_ENV_VARS:
         val = env.get(var)
         if val:
             candidates.append(val)
@@ -1050,6 +1062,224 @@ def _analyze_powershell(args: list[str], ctx: Ctx, depth: int) -> Decision:
     return ALLOW
 
 
+# ---------------------------------------------------------------------------
+# PowerShell command strings
+# ---------------------------------------------------------------------------
+
+_PS_ASSIGN = {"=", "+=", "-=", "*=", "/=", "??="}
+_PS_START_PROCESS = {"start-process", "saps", "start"}
+_PS_INVOKE_EXPRESSION = {"invoke-expression", "iex"}
+
+
+class _PsCommand:
+    """One command position: tokens are (text, was_quoted)."""
+
+    __slots__ = ("called", "tokens")
+
+    def __init__(self, called: bool, tokens: list):
+        self.called = called  # preceded by the call operator `&`
+        self.tokens = tokens
+
+
+def _ps_parse(command: str):
+    """Return (commands, subexpressions inside double quotes, has_dynamic_call)."""
+    text = command.replace("\r\n", "\n")
+    commands, subs = [], []
+    tokens, buf = [], []
+    have = quoted = called = dynamic = False
+    i, n = 0, len(text)
+
+    def end_token():
+        nonlocal buf, have, quoted
+        if have:
+            tokens.append(("".join(buf), quoted))
+        buf, have, quoted = [], False, False
+
+    def end_command():
+        nonlocal tokens, called
+        end_token()
+        if tokens:
+            commands.append(_PsCommand(called, tokens))
+        tokens, called = [], False
+
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if ch == "`":  # escape character; before a newline it continues the line
+            if nxt and nxt != "\n":
+                buf.append(nxt)
+                have = True
+            i += 2
+            continue
+        if ch == "@" and nxt in _QUOTES and text[i + 2 : i + 3] == "\n":  # here-string
+            end = text.find("\n" + nxt + "@", i + 2)
+            body = text[i + 3 : end] if end != -1 else text[i + 3 :]
+            if nxt == '"':
+                subs.extend(re.findall(r"\$\(([^()]*)\)", body))
+            quoted = quoted or not have
+            have = True
+            buf.append(body)
+            i = end + 3 if end != -1 else n
+            continue
+        if ch in _QUOTES:
+            quoted = quoted or not have
+            have = True
+            i += 1
+            start = len(buf)
+            while i < n:
+                c = text[i]
+                if c == ch:
+                    if text[i + 1 : i + 2] == ch:  # doubled quote is a literal quote
+                        buf.append(ch)
+                        i += 2
+                        continue
+                    break
+                if c == "`" and ch == '"' and i + 1 < n:
+                    buf.append(text[i + 1])
+                    i += 2
+                    continue
+                buf.append(c)
+                i += 1
+            if ch == '"':
+                subs.extend(re.findall(r"\$\(([^()]*)\)", "".join(buf[start:])))
+            i += 1
+            continue
+        if ch == "<" and nxt == "#":
+            end = text.find("#>", i + 2)
+            i = end + 2 if end != -1 else n
+            continue
+        if ch == "#" and not have:
+            end = text.find("\n", i)
+            i = end if end != -1 else n
+            continue
+        if ch == "$" and nxt == "{":
+            end = text.find("}", i)
+            end = end if end != -1 else n - 1
+            buf.append(text[i : end + 1])
+            have = True
+            i = end + 1
+            continue
+        if ch == "&":
+            if i > 0 and text[i - 1] == ">":  # 2>&1
+                buf.append(ch)
+                i += 1
+                continue
+            end_command()
+            if nxt == "&":
+                i += 2
+                continue
+            called = True
+            if text[i + 1 :].lstrip()[:1] in ("$", "("):
+                dynamic = True
+            i += 1
+            continue
+        if ch in ";\n|(){}":
+            end_command()
+            i += 1
+            continue
+        if ch == "=" and not tokens and have and not quoted and buf[0][:1] in ("$", "["):
+            op = "="
+            if buf[-1] in ("+", "-", "*", "/"):
+                op = buf.pop() + "="
+            end_token()
+            tokens.append((op, False))
+            i += 1
+            continue
+        if ch == "," or ch.isspace():
+            end_token()
+            i += 1
+            continue
+        buf.append(ch)
+        have = True
+        i += 1
+    end_command()
+    return commands, subs, dynamic
+
+
+def _ps_start_process(args: list[str]) -> list[str]:
+    """Return [program, *arguments] of a Start-Process call."""
+    target, arguments, mode = None, [], None
+    for arg in args:
+        low = arg.lower()
+        if re.match(r"^-[a-z]+$", low) and mode != "args":
+            mode = ("target" if low.startswith("-f") else "args" if low.startswith("-a")
+                    else None if low in ("-wait", "-nonewwindow", "-passthru") else "skip")
+            continue
+        if low in ("-wait", "-nonewwindow", "-passthru", "-workingdirectory", "-verb", "-windowstyle",
+                   "-redirectstandardoutput", "-redirectstandarderror", "-redirectstandardinput"):
+            mode = "skip" if low not in ("-wait", "-nonewwindow", "-passthru") else None
+            continue
+        if mode == "skip":
+            mode = None
+        elif mode == "args" or (mode is None and target is not None):
+            arguments.extend(tokenize(arg))
+            mode = "args"
+        else:
+            target, mode = arg, None
+    return [target, *arguments] if target else []
+
+
+def scan_powershell(command: str, ctx: Ctx, depth: int = 0) -> Decision:
+    """Judge the programs at command positions, not every word in the text."""
+    if depth > MAX_DEPTH:
+        return deny("命令嵌套层数过深，无法可靠判定，按保守策略拦截。")
+    commands, subs, dynamic = _ps_parse(command)
+    for sub in subs:
+        d = scan_powershell(sub, ctx, depth + 1)
+        if d.code == 2:
+            return d
+    for item in commands:
+        tokens, called = list(item.tokens), item.called
+        while len(tokens) >= 2 and not tokens[0][1] and tokens[0][0][:1] in ("$", "[") and tokens[1][0] in _PS_ASSIGN:
+            tokens = tokens[2:]
+        while tokens and not tokens[0][1] and tokens[0][0].lower() in (".", "return"):
+            called = called or tokens[0][0] == "."
+            tokens = tokens[1:]
+        if not tokens or (tokens[0][1] and not called):
+            continue  # nothing left, or a string expression rather than a command
+        words = [t for t, _quoted in tokens]
+        if words[0].startswith("$"):
+            dynamic = dynamic or called
+            continue
+        base = _base(words[0])
+        if base in _PS_START_PROCESS:
+            words = _ps_start_process(words[1:])
+            if not words:
+                continue
+            if words[0].startswith("$"):
+                dynamic = True
+                continue
+        elif base in _PS_INVOKE_EXPRESSION:
+            script = " ".join(w for w in words[1:] if w.lower() != "-command")
+            if script.startswith("$"):
+                dynamic = True
+            d = scan_powershell(script, ctx, depth + 1)
+            if d.code == 2:
+                return d
+            continue
+        d = analyze_tokens(words, ctx, depth)
+        if d.code == 2:
+            return d
+    if dynamic:
+        return raw_scan_text(command, "PowerShell 动态调用（看不出实际程序）")
+    return ALLOW
+
+
+def evaluate_command(command, root: Path, cwd, shell: str = "bash") -> Decision:
+    """Decide one shell command string.  shell: "bash" or "powershell"."""
+    if not isinstance(command, str) or not command.strip():
+        return ALLOW
+    try:
+        cwd_path = Path(cwd).resolve()
+    except OSError:
+        cwd_path = Path(cwd)
+    ctx = Ctx(root=root, cwd=cwd_path)
+    d = scan_string(command, ctx, 0)
+    if d.code == 2 or shell != "powershell":
+        return d
+    return scan_powershell(command, ctx, 0)
+
+
 def _analyze_make(args: list[str], ctx: Ctx, depth: int) -> Decision:
     flags_with_value = {"-C", "-f", "-j", "-I", "-o", "-W", "-l", "-E"}
     targets = []
@@ -1182,7 +1412,9 @@ def mcp_short_name(tool_name: str) -> str:
     return tool_name
 
 
-def evaluate_mcp(tool_name: str, root: Path) -> Decision:
+def evaluate_mcp(tool_name: str, root: Path, *, match_short: bool = False) -> Decision:
+    """match_short: compare mcp_readonly entries by tool name only, for a harness
+    whose server prefix differs from the one the entry was written with."""
     short = mcp_short_name(tool_name)
     low = short.lower()
 
@@ -1193,6 +1425,8 @@ def evaluate_mcp(tool_name: str, root: Path) -> Decision:
         )
 
     has_verify, whitelist = collect_mcp_whitelist(root)
+    if match_short:
+        whitelist = whitelist | {re.sub(r"[^a-z0-9]+", "_", mcp_short_name(w).lower()) for w in whitelist}
     if tool_name in whitelist or low in whitelist or low in {w.lower() for w in whitelist}:
         return ALLOW
 
@@ -1232,19 +1466,11 @@ def evaluate_payload(payload, *, cwd=None, plugin_root=None, env=None):
     if not in_scope or root is None:
         return ALLOW
 
-    try:
-        cwd_path = Path(payload_cwd).resolve()
-    except OSError:
-        cwd_path = Path(payload_cwd)
-    ctx = Ctx(root=root, cwd=cwd_path)
-
-    if tool_name == "Bash":
+    if tool_name in ("Bash", "PowerShell"):
         if not isinstance(tool_input, dict):
             return ALLOW
-        command = tool_input.get("command")
-        if not isinstance(command, str) or not command.strip():
-            return ALLOW
-        return scan_string(command, ctx, 0)
+        return evaluate_command(tool_input.get("command"), root, payload_cwd,
+                                shell="powershell" if tool_name == "PowerShell" else "bash")
 
     if tool_name.startswith("mcp__"):
         return evaluate_mcp(tool_name, root)

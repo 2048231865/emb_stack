@@ -279,7 +279,7 @@ class RunToolBase(unittest.TestCase):
 
     def env_for(self, session="__default__", extra=None):
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith("CLAUDE_CODE_") and not k.startswith("EMBSTACK_")}
+               if not k.startswith(("CLAUDE_CODE_", "ANTIGRAVITY_", "EMBSTACK_"))}
         if session == "__default__":
             session = self.session
         if session:
@@ -956,6 +956,31 @@ class TestLocksAndSessions(RunToolBase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         evs = [e for e in self.log_events("session_resolved") if e.get("source") == "fallback"]
         self.assertTrue(evs)
+
+    def test_session_fallback_picks_newest_of_several(self):
+        self.ready_bound()
+        sessions = self.root / ".agents" / "local" / "sessions"
+        stale = json.loads((sessions / f"{SID}.json").read_text(encoding="utf-8"))
+        stale.update(session_id="sess-old", updated_at="2020-01-01T00:00:00Z")
+        old = sessions / "sess-old.json"
+        old.write_text(json.dumps(stale), encoding="utf-8")
+        os.utime(old, (1577836800, 1577836800))
+        r = self.run_action("flash", session="")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_antigravity_session_variable(self):
+        self.ready_bound()
+        r = self.run_action("flash", session="", env_extra={"ANTIGRAVITY_ROOT_CONVERSATION_ID": SID})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # 从 Claude Code 里启动 Antigravity：两个变量都在，用本项目有标记的那个
+        self.clear_calls()
+        self.set_bench("off", "off")
+        r = self.run_action("flash", session="outer-claude",
+                            env_extra={"ANTIGRAVITY_ROOT_CONVERSATION_ID": SID})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_action("flash", session="", env_extra={"ANTIGRAVITY_ROOT_CONVERSATION_ID": "sess-B"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("会话不匹配", r.stdout + r.stderr)
 
     def test_session_mismatch_rejected(self):
         self.ready_bound()
@@ -2203,6 +2228,37 @@ class TestMiscScripts(unittest.TestCase):
             data = json.loads(r.stdout)
             self.assertEqual(data["source"], "cache")
             self.assertEqual(Path(data["plugin_root"]), cache)
+
+    def test_resolve_plugin_root_own_location_and_copies(self):
+        src = REPO_ROOT / "plugins" / "embstack" / "scripts" / "resolve_plugin_root.py"
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            agy = home / ".gemini" / "config" / "plugins" / "embstack"
+            claude = home / ".claude" / "plugins" / "cache" / "m" / "embstack" / "0.1.0"
+            for root, manifest in ((agy, ".antigravity-plugin"), (claude, ".claude-plugin")):
+                (root / manifest).mkdir(parents=True)
+                (root / manifest / "plugin.json").write_text('{"name": "embstack"}', encoding="utf-8")
+                (root / "skills").mkdir()
+            copy = Path(td) / "proj" / "verify-x" / "scripts" / "resolve_plugin_root.py"
+            copy.parent.mkdir(parents=True)
+            shutil.copy(src, copy)
+            base = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTIGRAVITY"))}
+            base.update(HOME=str(home), USERPROFILE=str(home))
+
+            def run(script, **extra):
+                r = subprocess.run([sys.executable, str(script), "--json"], capture_output=True, text=True,
+                                   encoding="utf-8", env={**base, **extra})
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return Path(json.loads(r.stdout)["plugin_root"])
+
+            # 插件自己的脚本：返回自己，不去找别的 harness 装的旧版本
+            self.assertEqual(run(src), src.parent.parent)
+            # 复制到项目里的副本：按当前 harness 找
+            self.assertEqual(run(copy), claude)
+            self.assertEqual(run(copy, ANTIGRAVITY_AGENT="1"), agy)
+            self.assertEqual(run(copy, ANTIGRAVITY_AGENT="1", CLAUDECODE="1"), claude)
+            shutil.rmtree(home / ".claude")
+            self.assertEqual(run(copy), agy)
 
     def test_check_diff_guard_only_warns_code(self):
         script = REPO_ROOT / "plugins" / "embstack" / "scripts" / "check_diff_guard.py"

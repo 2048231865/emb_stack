@@ -1,12 +1,12 @@
 # emb_stack 完整方案
 
-- 状态：v21，基于 v20；方案阶段去掉独立评审子代理，改为“问清楚、查实证、做原型、比方案、主代理自检”；提问默认纯文本编号问题；版本号规则 `0.x.y`。收敛后实施
-- 更新日期：2026-12-25
+- 状态：v22，在 v21 上增加多 harness 结构并适配 Antigravity（见第 12 节；CLI 已实测，App 待用户实测）。v21：方案阶段去掉独立评审子代理，改为“问清楚、查实证、做原型、比方案、主代理自检”；提问默认纯文本编号问题；版本号规则 `0.x.y`。收敛后实施
+- 更新日期：2026-12-26
 - 说明：本文件是方案讨论稿，供上下文压缩后恢复细节；用户拍板的决定已并入正文。
 
 ## 0. 目标与范围
 
-- 为 Claude Code 桌面端做一个类似 pstack 的通用嵌入式工作流插件，给用户和同事使用；Windows + Linux，都走 cc switch 中转站。第一阶段只做 Claude Code 版本；第二阶段再适配 Antigravity（本阶段不留空壳）。
+- 为 Claude Code 桌面端做一个类似 pstack 的通用嵌入式工作流插件，给用户和同事使用；Windows + Linux，都走 cc switch 中转站。第一阶段做 Claude Code 版本；第二阶段适配 Antigravity App（v22，见第 12 节）；Codex 等 Antigravity 稳定后再加，现在不留空壳。
 - 仓库：`C:\WorkSpace\embedded_plugin\emb_stack`。
   - 分支：`upstream` 只存 pstack v0.15.51 原始基线并冻结；从 `upstream` 切 `dev` 做日常开发和提交；`main` 只在发版时从 `dev` 合并。所有删除、改名、改造只在 `dev` 上做。
   - 只用 merge 不用 rebase；提交不加任何 AI 署名或 Co-Authored-By。
@@ -31,7 +31,7 @@
   - `.claude-plugin/plugin.json`
   - `skills/`（59 个：改造保留 57 个 + 新增 `design-assisted`、`design-wish`）
   - `skills/setup-embstack/references/collaboration-spec.md`
-  - `agents/embedded-agent.md`（实施子代理）。v21 删除 `agents/design-reviewer.md`。
+  - 实施子代理两份定义，正文一致、头部不同（v22）：`agents/embedded-agent.md` 给 Antigravity，`harness/claude-code/agents/embedded-agent.md` 给 Claude Code。v21 删除 `agents/design-reviewer.md`。
   - `hooks/hooks.json`、`hooks/guard.sh`、`hooks/guard_debug_tools.py`、`hooks/compact_reminder.py`（压缩后提醒重读）
   - `scripts/`：`run_tool.py`、`log.py`、`check_diff_guard.py`、`check_contract.py`、`setup_rules.py`（setup 的差异、备份、写入、JSON 合并）、`resolve_plugin_root.py`
   - `references/design-common.md`
@@ -440,4 +440,74 @@
 21. `setup_rules.py` 写入子命令改名 `apply`（保留 `commit` 兼容别名）；create-verification-skill 生成的 `golden_smoke.py` 查插件根要走 `resolve_plugin_root.py` 或兼容多层缓存目录，不再写死单层 glob。
 22. 方案阶段去掉独立评审子代理：质量靠问清楚、查实证（事实出处分级）、一次性原型（条件触发、不强制数量、主机侧、不碰板、不改生产源码与构建配置，放 `.agents/local/<slug>/prototype/<topic>/`）、方案比较（plan.md 一行式对照），加主代理自检清单（落 plan.md“方案比较与自检”小节，轻量，只写缺口）；汇报 checklist 用“做了哪些实验/比较与证据”取代“评审改了什么”。
 23. 提问默认直接在对话正文输出编号问题与选项，不主动用 `AskUserQuestion` 弹窗；只有用户明确要求时才用弹窗。
-24. 版本号规则 `0.x.y`：较大框架/流程/架构改动 x+1 且 y 置零，小更新 y+1；最前面大版本号只有用户能改；AI 在 `dev` 提交时按规则同步改 `plugin.json` 与 `marketplace.json`。本次改动升 `0.2.0`。
+24. 版本号规则 `0.x.y`：较大框架/流程/架构改动 x+1 且 y 置零，小更新 y+1；最前面大版本号只有用户能改；AI 在 `dev` 提交时按规则同步改两份 `plugin.json`（Claude Code、Antigravity）与 `marketplace.json`。本次改动升 `0.2.0`。
+25. 多 harness 采用“一个插件目录、一套内容、每个 harness 一层薄壳”，不分叉；先做 Antigravity App，Codex 后加（v22）。
+26. Antigravity 的子代理按对照表调度，不做统一调度器；跨厂商模型走用户已有的 `cli-dispatch`（v22）。
+
+## 12. 多 harness 结构与 Antigravity 适配（v22）
+
+harness 指运行插件的宿主工具：Claude Code、Antigravity，以后可能有 Codex。
+
+### 12.1 原则
+
+- 一个插件目录、一套内容，每个 harness 只加一层薄壳。不分叉、不加构建步骤，直接从仓库目录安装。
+- 共用：`skills/` 正文、`references/`、`scripts/`、`docs/schemas/`、`.agents/` 数据格式、守卫的判定逻辑。
+- 各写一份：清单、hook 注册与协议适配、子代理定义的头部、`docs/harness/<harness>.md` 对照表、全局规则落点。
+- 子代理调度不做统一调度器。技能只写角色，对照表写明该角色在本 harness 里怎么派。
+
+| | Claude Code | Antigravity |
+| --- | --- | --- |
+| 清单 | `.claude-plugin/plugin.json` | `.antigravity-plugin/plugin.json` |
+| hook 注册 | `hooks/hooks.json` | 插件根 `hooks.json`（只认这个位置） |
+| 守卫入口 | `hooks/guard.sh` | `hooks/guard_antigravity.py` |
+| 子代理定义 | `harness/claude-code/agents/`（由清单 `agents` 字段指定） | `agents/`（只认这个位置） |
+| 全局规则 | `~/.claude/rules/embstack.md` | `~/.gemini/config/rules/embstack.md`，头部 `trigger: always_on` |
+| 会话 ID | `CLAUDE_CODE_SESSION_ID` | `ANTIGRAVITY_ROOT_CONVERSATION_ID` |
+
+### 12.2 实测事实（2026-12-26，`agy` 1.6.2 与 1.6.4，Windows，临时项目）
+
+- 插件 hook 会执行；工作目录是插件根；字段是 `toolCall.name`、`toolCall.args.CommandLine`。
+- 退出码 0 加 `{"decision":"deny"}` 能拦住；退出码 2 **照常执行**。原守卫直接搬过去等于没有守卫。
+- MCP 调用的工具名统一是 `call_mcp_tool`，真实名字在 `args.ServerName`、`args.ToolName`。
+- 子代理里的命令也过插件 hook，`rootConversationId` 是主会话 ID；命令环境里有 `ANTIGRAVITY_ROOT_CONVERSATION_ID`。
+- 命令跑在 PowerShell 里。按 Bash 解析会漏掉 `& "x.exe"`、`Start-Process`、`iex`、`$a = x`、`if (..) { x }`。
+- 子代理定义不写 `tools` 时没有执行命令和写文件的工具；`tools` 里写 `call_mcp_tool` 时子代理无法启动（`not found in registry`），不写反而能用 MCP。
+- `disable-model-invocation: true` 有效；`/embstack:<名>` 可用；`$ARGUMENTS` 会替换；模型知道 SKILL.md 的绝对路径。
+- 从一个 harness 里启动另一个时，两边的会话变量会同时存在。
+- Claude Code 清单写了 `agents` 后，不再加载默认的 `agents/`（2.1.358 实测）。
+- 没实测：App。App 与 CLI 的 hook 文档相同，但要用户在 App 里确认一次。
+
+### 12.3 守卫
+
+- `guard_debug_tools.py` 保留判定核心，新增 `evaluate_command(command, root, cwd, shell)` 和 PowerShell 解析 `scan_powershell`。`shell=powershell` 时 Bash 与 PowerShell 两种解析任一拒绝就拒绝。
+- PowerShell 解析只判断“命令位置”上的程序，不对整段文本做关键字匹配，所以 `Get-Content openocd.log`、`git commit -m "...openocd..."` 放行。例外：`& $变量` 这类看不出目标的动态调用，整段文本出现烧录工具名就拒绝。
+- `guard_antigravity.py` 只做协议转换，任何情况都退出码 0。内部出错时，原始命令像烧录工具就输出 deny，否则放行，和 `guard.sh` 的回退规则一致。
+- MCP 名字先把非字母数字换成 `_` 再判定（`openocd.flash` → `openocd_flash`）；`mcp_readonly` 按短名匹配，因为两端的服务器前缀不同。
+- 作用域规则不变。会话候选为 `rootConversationId`、`conversationId` 和环境里的会话变量，任一匹配会话标记就生效。
+- Claude Code 的 `PowerShell` 工具原来不在匹配范围，一并补上。
+- 已知限制：没有 Python 时 Antigravity 会放行，由 setup 强制检查；`run_workflow` 脚本和向已有终端写输入不经过守卫。真板保护的主防线仍是 `run_tool.py` 的合同与哈希。
+
+### 12.4 会话、插件根、规则
+
+- `run_tool.py`：环境里有多个会话变量时，优先选在本项目有会话标记的那个，都没有时按 Claude Code、Antigravity 的顺序取。
+- `resolve_plugin_root.py`：脚本自己就在 embstack 插件目录里时，直接返回该目录，避免 Antigravity 里解析到 Claude Code 的旧缓存。复制到别处的副本再按当前 harness 查安装目录。
+- `setup_rules.py` 增加 `--harness claude-code | antigravity`，默认 `claude-code`。Antigravity 由脚本加 `trigger: always_on` 头部，不写 `settings.json`，超过 24,000 字节时警告（会被截断）。
+- 压缩提醒：Antigravity 没有压缩事件，靠规则文件里的“压缩后恢复”一条，不用每次调模型都触发的 `PreInvocation` 代替。
+
+### 12.5 Antigravity 的子代理
+
+- 默认用原生 `invoke_subagent`，`TypeName: embedded-agent`、`Model: inherit`。它过守卫。
+- 需要指定厂商、型号或 effort 时，规则文件的角色行写 `<后端>:<模型>`（后端为 `codex`、`claude`、`agy`），经用户的 `cli-dispatch` 技能派出。没有该技能就用 `inherit` 并告诉用户。
+- **外部 CLI 子代理不做板级动作**，因为它们不经过 embstack 守卫。它们只写代码、编译、调研、评审；板级动作留给主代理或原生子代理，并且照样只走 `run_tool.py`。
+
+### 12.6 防漂移
+
+`static_check.py` 增加：两份清单存在且各处版本号一致；两份子代理定义正文一致，Antigravity 那份列了 `tools` 且不含 `call_mcp_tool`；根 `hooks.json` 指向的脚本存在；技能正文用到的 harness 专有写法（工具名、路径、环境变量）在每份 harness 对照表里都有对应行。
+
+新增一个 harness 的步骤：加清单、写守卫入口、写子代理定义、写 `docs/harness/<harness>.md`，在 `static_check.py` 的 `HARNESSES` 里登记，再补一组守卫输入样例测试。技能正文不动。
+
+### 12.7 验收
+
+- `[硬门禁]` 单元测试、`static_check.py`、`agy plugin validate`、`claude plugin validate` 全部通过。
+- `[硬门禁]` 把插件放进临时项目，用 `agy` 端到端跑：烧录命令和烧录类 MCP 被拒，普通命令放行，没有会话标记的项目不受影响。
+- `[观测]` 用户在 Antigravity App 里重复一次上面的检查。
