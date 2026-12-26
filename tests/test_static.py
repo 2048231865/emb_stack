@@ -729,6 +729,12 @@ class HarnessTests(StaticCheckTestBase):
         self.replace("docs/harness/antigravity.md", "AskUserQuestion", "XX")
         self.assertIn("`AskUserQuestion`，对照表里没有对应行", self.errors())
 
+    def test_cli_dispatch_doc_guard(self):
+        self.replace("harness/antigravity/cli-dispatch/SKILL.md", "## 约束", "参考 /pstack:arena 与 ~/.gemini/config/skills/cli-dispatch\n\n## 约束")
+        errors = self.errors()
+        self.assertIn("`pstack`", errors)
+        self.assertIn("`~/.gemini/config/skills/`", errors)
+
     def test_missing_manifest(self):
         (self.plugin / ".antigravity-plugin" / "plugin.json").unlink()
         self.assertIn("harness antigravity 缺少文件", self.errors())

@@ -69,6 +69,8 @@ REQUIRED_PLUGIN_FILES = [
     "hooks/compact_reminder.py",
     "references/design-common.md",
     "docs/harness/index.md",
+    "harness/antigravity/cli-dispatch/SKILL.md",
+    "harness/antigravity/cli-dispatch/scripts/run_cli.py",
 ]
 REQUIRED_REPO_FILES = [".claude-plugin/marketplace.json", "LICENSE"]
 REQUIRED_DIRS = ["docs/schemas"]
@@ -101,6 +103,11 @@ HARNESSES = {
     },
 }
 HOOK_SCRIPT_RE = re.compile(r"hooks/[A-Za-z0-9_]+\.(?:py|sh)")
+# cli-dispatch 精简说明里不该出现个人网关的默认模型、个人目录和 pstack 编队说明。
+CLI_DISPATCH_DOC = "harness/antigravity/cli-dispatch/SKILL.md"
+CLI_DISPATCH_DOC_FORBIDDEN = [
+    "pstack", "poteto", "~/.gemini/config/skills/", "gpt-6.3", "gemini-4-neon", "claude-opus-5-6",
+]
 
 TEXT_SUFFIXES = {".md", ".py", ".sh", ".json", ".jsonc", ".ts", ".mjs", ".js", ".cmd", ".bat", ".yml", ".yaml", ".txt"}
 SKIP_DIR_NAMES = {".git", "node_modules", "__pycache__", ".venv", "venv"}
@@ -500,6 +507,13 @@ def check_harnesses(repo_root: Path) -> Result:
         r.err("版本号不一致：" + "，".join(f"{k}={v}" for k, v in versions.items()))
     if len(set(bodies.values())) > 1:
         r.err("各 harness 的子代理定义正文不一致：" + "、".join(bodies))
+    doc = read_text(plugin / CLI_DISPATCH_DOC)
+    if doc is not None:
+        for word in CLI_DISPATCH_DOC_FORBIDDEN:
+            if word in doc:
+                r.err(f"{CLI_DISPATCH_DOC}: 不应出现 `{word}`（个人环境或别的插件的内容）")
+        if "harness/antigravity/cli-dispatch/SKILL.md" not in read_text(plugin / HARNESSES["antigravity"]["doc"]):
+            r.err("docs/harness/antigravity.md 没有指向随插件自带的 cli-dispatch 说明")
     return r
 
 

@@ -1,6 +1,6 @@
 # emb_stack 完整方案
 
-- 状态：v22，在 v21 上增加多 harness 结构并适配 Antigravity（见第 12 节；CLI 已实测，App 待用户实测）。v21：方案阶段去掉独立评审子代理，改为“问清楚、查实证、做原型、比方案、主代理自检”；提问默认纯文本编号问题；版本号规则 `0.x.y`。收敛后实施
+- 状态：v23，在 v22 上把 cli-dispatch 精简后随插件分发（见 12.5；版本 0.3.1）。v22，在 v21 上增加多 harness 结构并适配 Antigravity（见第 12 节；CLI 已实测，App 待用户实测）。v21：方案阶段去掉独立评审子代理，改为“问清楚、查实证、做原型、比方案、主代理自检”；提问默认纯文本编号问题；版本号规则 `0.x.y`。收敛后实施
 - 更新日期：2026-12-26
 - 说明：本文件是方案讨论稿，供上下文压缩后恢复细节；用户拍板的决定已并入正文。
 
@@ -442,7 +442,7 @@
 23. 提问默认直接在对话正文输出编号问题与选项，不主动用 `AskUserQuestion` 弹窗；只有用户明确要求时才用弹窗。
 24. 版本号规则 `0.x.y`：较大框架/流程/架构改动 x+1 且 y 置零，小更新 y+1；最前面大版本号只有用户能改；AI 在 `dev` 提交时按规则同步改两份 `plugin.json`（Claude Code、Antigravity）与 `marketplace.json`。本次改动升 `0.2.0`。
 25. 多 harness 采用“一个插件目录、一套内容、每个 harness 一层薄壳”，不分叉；先做 Antigravity App，Codex 后加（v22）。
-26. Antigravity 的子代理按对照表调度，不做统一调度器；跨厂商模型走用户已有的 `cli-dispatch`（v22）。
+26. Antigravity 的子代理按对照表调度，不做统一调度器；跨厂商模型走插件自带的 `cli-dispatch` 精简版（v22，v23 改为随插件分发）。
 
 ## 12. 多 harness 结构与 Antigravity 适配（v22）
 
@@ -497,7 +497,7 @@ harness 指运行插件的宿主工具：Claude Code、Antigravity，以后可�
 ### 12.5 Antigravity 的子代理
 
 - 默认用原生 `invoke_subagent`，`TypeName: embedded-agent`、`Model: inherit`。它过守卫。
-- 需要指定厂商、型号或 effort 时，规则文件的角色行写 `<后端>:<模型>`（后端为 `codex`、`claude`、`agy`），经用户的 `cli-dispatch` 技能派出。没有该技能就用 `inherit` 并告诉用户。
+- 需要指定厂商、型号或 effort 时，规则文件的角色行写 `<后端>:<模型>`（后端为 `codex`、`claude`、`agy`），经插件自带的 `cli-dispatch` 派出：`harness/antigravity/cli-dispatch/` 下是精简说明 `SKILL.md` 和原样复制的 `run_cli.py`。原说明里个人网关的模型默认表和 `/pstack:*` 编队说明不带走，模型与 effort 只由角色行决定；仓库这份是唯一来源，用户本机的技能目录那份删除，全局规则改指插件内路径。对应后端的 CLI 没装或没登录时用 `inherit` 并告诉用户。
 - **外部 CLI 子代理不做板级动作**，因为它们不经过 embstack 守卫。它们只写代码、编译、调研、评审；板级动作留给主代理或原生子代理，并且照样只走 `run_tool.py`。
 
 ### 12.6 防漂移

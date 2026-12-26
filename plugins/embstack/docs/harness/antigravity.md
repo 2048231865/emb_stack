@@ -64,7 +64,7 @@ Linux 用 `echo $ANTIGRAVITY_ROOT_CONVERSATION_ID`。必须取带 `ROOT` 的那�
 - 自己写子代理定义时必须列出 `tools`。不写就没有执行命令和写文件的工具。不要把 `call_mcp_tool` 写进去：写了子代理无法启动，MCP 工具会自动提供。
 - 原生子代理只能选 `inherit`、`flash`、`pro` 这类档位，不能指定厂商、型号或 effort。规则文件的角色行因此有两种值：
   - `inherit`：用原生子代理，跟随当前对话的模型；
-  - `<后端>:<模型> / effort=<档位>`，后端是 `codex`、`claude` 或 `agy`：读用户的 `cli-dispatch` 技能（`~/.gemini/config/skills/cli-dispatch/SKILL.md`）并照做。没有这个技能时改用 `inherit`，并告诉用户。
+  - `<后端>:<模型> / effort=<档位>`，后端是 `codex`、`claude` 或 `agy`：先 Read `<插件根>/harness/antigravity/cli-dispatch/SKILL.md`，照它调 `<插件根>/harness/antigravity/cli-dispatch/scripts/run_cli.py`。脚本随插件自带，对应后端的 CLI 没装或没登录时改用 `inherit`，并告诉用户。
 - **经外部 CLI 派出的子代理不做板级动作。** 它们不经过本插件的守卫。只派它们写代码、编译、调研和评审，brief 里写明“不烧录、不连探针、不开串口、不调用会改变板子的 MCP 工具”。
 - 板级动作由主代理或原生子代理执行，只走 `run_tool.py`。原生子代理的命令如果因沙箱碰不到探针或串口，改由主代理执行，不要关沙箱。
 - 每次派出时告诉用户数量、模型和 effort。评审只有同一家供应商的模型可用时，结论标注“同模型自查”。
