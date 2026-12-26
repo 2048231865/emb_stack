@@ -65,6 +65,7 @@ REQUIRED_PLUGIN_FILES = [
     ".claude-plugin/plugin.json",
     "scripts/run_tool.py", "scripts/log.py", "scripts/check_diff_guard.py",
     "scripts/check_contract.py", "scripts/setup_rules.py", "scripts/resolve_plugin_root.py",
+    "scripts/preflight.py",
     "hooks/hooks.json", "hooks/guard.sh", "hooks/guard_debug_tools.py",
     "hooks/compact_reminder.py",
     "references/design-common.md",
@@ -533,6 +534,16 @@ def check_harnesses(repo_root: Path) -> Result:
                 r.err(f"{CLI_DISPATCH_DOC}: 不应出现 `{word}`（个人环境或别的插件的内容）")
         if "harness/antigravity/cli-dispatch/SKILL.md" not in read_text(plugin / HARNESSES["antigravity"]["doc"]):
             r.err("docs/harness/antigravity.md 没有指向随插件自带的 cli-dispatch 说明")
+    for name, h in HARNESSES.items():
+        doc = read_text(plugin / h["doc"]) or ""
+        if "embstack-guard-selftest" not in doc:
+            r.err(f"{h['doc']} 没有写守卫自测命令 embstack-guard-selftest")
+    preflight = read_text(plugin / "scripts" / "preflight.py") or ""
+    m = re.search(r"SESSION_VARS\s*=\s*\{(.*?)\}", preflight, re.S)
+    if m:
+        names = set(re.findall(r'"([\w-]+)"\s*:', m.group(1)))
+        if names != set(HARNESSES):
+            r.err(f"preflight.py 的 harness 名 {sorted(names)} 与 static_check 的 {sorted(HARNESSES)} 不一致")
     return r
 
 

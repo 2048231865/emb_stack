@@ -116,3 +116,9 @@ python <插件根>/scripts/static_check.py
 ```
 
 检查插件结构、技能清单、frontmatter、残留字符串、链接和 schema。加 `--project <项目根>` 检查某个项目的 `.agents/` 目录，加 `--verify <verify-<target> 目录>` 检查一份验证技能并列出白名单与动作登记的差集。
+
+守卫自测：单独运行 `embstack-guard-selftest`。
+
+- 被拒绝，并写明“本会话在保护范围内”：通过。
+- 被拒绝，但写着不在保护范围内：hook 正常，会话标记没写或没被认到。在项目根目录跑 `preflight.py start --harness claude-code` 再重测。
+- 命令真的执行了（提示找不到命令）：hook 没有加载。确认插件已启用，装完或更新后要新开会话；Windows 上还要有可用的 bash。

@@ -93,9 +93,9 @@
 
 写入前确认：
 
-- Python：`python3`、`py -3`、`python` 至少有一个能运行；守卫脚本和 `run_tool` 依赖 Python，缺 Python 时明确要求用户安装，不继续写入。
-- Git：能运行 `git --version`；缺失时提示，由用户决定是否继续。
-- bash / Git Bash：Windows 上需要可用的 bash（守卫脚本是 `.sh`）；缺失时提示用户安装 Git for Windows，让用户决定是否继续。
+- 运行 `preflight.py setup --harness <harness>`，把 `problems` 逐条口头告诉用户。
+- Python 缺失时明确要求用户安装，不继续写入；Git、bash 等缺项由用户决定是否继续。
+- 守卫脚本和 `run_tool` 依赖 Python，这一项不能跳过。
 
 ### 个性化章节（`{{personalization}}`）
 

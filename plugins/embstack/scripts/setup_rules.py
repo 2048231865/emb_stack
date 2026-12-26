@@ -304,13 +304,14 @@ def collect_conflict_candidates(config_dir: Path, project_dir: Path | None = Non
     return candidates, settings_paths
 
 
-def cmd_status(args) -> int:
-    cfg = resolve_config_dir(args.config_dir, args.harness)
-    rp = rules_path_of(cfg, args.harness)
+def rules_status(harness: str, config_dir=None, project_root=None) -> dict:
+    """只读：规则文件状态与冲突候选。status 子命令和 preflight.py 共用。"""
+    cfg = resolve_config_dir(config_dir, harness)
+    rp = rules_path_of(cfg, harness)
     exists = rp.is_file()
     version = None
     block = ""
-    if exists and args.harness == "codex":
+    if exists and harness == "codex":
         try:
             block = split_codex_block(read_text(rp))[1] or ""
         except ValueError as exc:
@@ -324,9 +325,9 @@ def cmd_status(args) -> int:
         except OSError:
             pass
     candidates, settings_paths = collect_conflict_candidates(
-        cfg, Path(args.project_root) if args.project_root else None, args.harness)
-    out = {
-        "harness": args.harness,
+        cfg, Path(project_root) if project_root else None, harness)
+    return {
+        "harness": harness,
         "config_dir": str(cfg),
         "rules_path": str(rp),
         "rules_exists": exists,
@@ -335,6 +336,10 @@ def cmd_status(args) -> int:
         "settings_paths": [str(p) for p in settings_paths],
         "conflict_candidates": candidates,
     }
+
+
+def cmd_status(args) -> int:
+    out = rules_status(args.harness, args.config_dir, args.project_root)
     print(json.dumps(out, ensure_ascii=False, indent=2, sort_keys=True))
     return 0
 

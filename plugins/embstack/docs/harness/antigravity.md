@@ -48,13 +48,9 @@ agy plugin install <仓库路径>/plugins/embstack
 
 ## 会话标记
 
-写 `.agents/local/sessions/<session_id>.json` 前，用 `run_command` 取会话 ID：
+由 `preflight.py start --harness antigravity` 写入 `.agents/local/sessions/<session_id>.json`，输出里的 `session.id` 是它用的会话 ID，拿不到时会写进 `problems`。沙箱里写 `.agents/` 可能被拒，按输出的提示请求批准后在沙箱外重跑。守卫和 `run_tool.py` 都按这个会话 ID 匹配，标记写错守卫就不会生效。
 
-```powershell
-$env:ANTIGRAVITY_ROOT_CONVERSATION_ID
-```
-
-Linux 用 `echo $ANTIGRAVITY_ROOT_CONVERSATION_ID`。必须取带 `ROOT` 的那个：子代理有自己的对话 ID，`ROOT` 始终指向主对话，守卫和 `run_tool.py` 都按它匹配。标记写错，守卫就不会生效。
+手动取会话 ID 时用 `ANTIGRAVITY_ROOT_CONVERSATION_ID`（PowerShell 是 `$env:ANTIGRAVITY_ROOT_CONVERSATION_ID`）。必须取带 `ROOT` 的那个：子代理有自己的对话 ID，`ROOT` 始终指向主对话。
 
 `<项目根>/.agents/skills/verify-<target>/` 会被 Antigravity 直接识别成技能，不需要 `.claude/skills/` 下的指针。项目同时给 Claude Code 用时，指针照样保留。
 
@@ -92,4 +88,8 @@ agy plugin validate <插件根>
 python <插件根>/scripts/static_check.py
 ```
 
-在 App 里确认守卫生效：找一个有 `.agents/plans/` 的项目，用 `/embstack:embedded-mode` 进入流程，再让它运行 `openocd -c "echo guard-test" -c shutdown`（这条命令不连探针）。应当看到“必须通过 run_tool.py 执行”的拒绝理由。没装 openocd 也能测，因为拦截发生在执行之前。
+守卫自测：单独运行 `embstack-guard-selftest`。
+
+- 被拒绝，并写明“本会话在保护范围内”：通过。
+- 被拒绝，但写着不在保护范围内：hook 正常，会话标记没写或没被认到。在项目根目录跑 `preflight.py start --harness antigravity` 再重测。
+- 命令真的执行了（提示找不到命令）：hook 没有加载。确认插件装在 `~/.gemini/config/plugins/embstack`、Python 可用，重启 App 后再测。

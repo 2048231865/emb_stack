@@ -10,18 +10,23 @@ disable-model-invocation: true
 
 ## 启动检查（每次都做，先于任何动作）
 
-1. 创建/维护 `.agents/.gitignore`（内容：`/contracts/`、`/evidence/`、`/local/`、`/plans/*/drafts/`、`/plans/*/research/`、`/plans/*/preview/`、`/plans/*/changes.md`），写本会话标记 `.agents/local/sessions/<session_id>.json`（JSON 字段固定为 `session_id`、`project_root`、`slug`、`updated_at`，键名不要改，压缩提醒 hook 和守卫按这些键读取；`session_id` 取环境变量 `CLAUDE_CODE_SESSION_ID`（其他 harness 的变量名见 harness 说明的“会话标记”），拿不到写 `unknown` 并说明）。交接进来时 slug 已经给定，直接写进标记，不再问用户。
-2. 枚举 `.agents/plans/*/state.json`，按状态路由：
-   - `approved` / `executing` 且 `plan.md` 哈希与 `plan_sha256` 匹配 → 进入执行（`approved` 先写 `state.json` 为 `executing` 并提交，这是门禁点）。
-   - `approved` / `executing` 但哈希不匹配 → 停下，请用户重新批准或回滚；这一条优先于 safety 哈希检查。
-   - `acceptance-pending` → 先校验 `plan_sha256`，不匹配停下请用户处理；匹配就呈现已写好的 `acceptance.md`，再口头列出 slug、目标、批准时间，让用户选通过 / 返工 / 放弃。
-   - `drafting` / `awaiting-user` → 续做设计，不是新建；有多份时列出来让用户选，或选"新建任务"。
-   - `accepted` / `abandoned` → 忽略。
-   - 多个 `approved` / `executing` / `acceptance-pending` 方案时，口头列出 slug + 目标一句 + 状态 + 批准时间，让用户选或选"新建任务"。
-3. 没有可用方案：按用户点名的模式读对应设计技能（`<插件根>/skills/design-assisted/SKILL.md` 或 `<插件根>/skills/design-wish/SKILL.md`）；没点名就按任务类型推断（固件/协议/架构/标定 → 辅助；上位机/工具软件 → 许愿），首轮一句话说明理由，用户可改判。
-4. 扫描项目 `verify-<target>`（`.agents/skills/verify-<target>/verify.json` 和 `.agents/skills/verify-<target>/SKILL.md`）。当前方案的 target 缺少对应 verify 技能时，在执行阶段首个需要登记的动作前（`software` target 是首个 `run_tool` 动作前）Read `<插件根>/skills/create-verification-skill/SKILL.md` 并创建；创建时 target_kind 必须与 plan.md 一致，不一致停下走 re-plan。
-5. 克隆/换机后 state 是 `approved`/`executing` 但本机无合同（`.agents/contracts/active/<slug>.json`）：`hardware` 目标暂停、软件工作继续，口头重新授权后用 `run_tool.py --create --slug <slug> --approval-words "<用户授权原话摘要>"` 生成合同；`software` 目标本来不需要合同，继续。
-6. 当前若是 plan 权限模式，请用户切到允许写文件的模式再继续。
+1. 当前若是 plan 权限模式，先请用户切到允许写文件的模式。
+2. 运行检查脚本：
+
+   ```
+   python <插件根>/scripts/preflight.py start --harness <claude-code|antigravity|codex>
+   ```
+
+   `--harness` 按你手里的工具判断（见 harness 说明）。交接进来时 slug 已经给定，加 `--slug <slug>`，不再问用户。它会补齐 `.agents/.gitignore`、写好会话标记并核对、列出方案和它们的哈希、验证技能、合同状态。这些不要再手工做一遍。没有可用的 Python 就停下请用户安装。
+3. 先处理输出里的 `problems`，再照 `next` 往下走。几条不能变的规则：
+   - 哈希不匹配时停下，优先于其他检查。不要自己重算哈希或改 `plan_sha256`。
+   - `approved` 的方案先把 `state.json` 写成 `executing` 并提交，这是门禁点。
+   - 有多个方案时口头列出 slug、目标、状态和批准时间，让用户选一个或新建任务，选定后带 `--slug` 重跑脚本。
+4. 守卫自测：把 `embstack-guard-selftest` 作为一条单独的命令运行。
+   - 被拒绝，并写明“本会话在保护范围内”：正常，继续。
+   - 命令真的执行了（提示找不到命令），或写明不在保护范围内：守卫没有保护本会话。告诉用户，并按 harness 说明的“守卫自测”处理后重测。通过之前可以做设计、写代码和编译，**不做任何板级动作**，包括 `run_tool.py` 里登记的动作。
+5. 没有可用方案：按用户点名的模式读对应设计技能（`<插件根>/skills/design-assisted/SKILL.md` 或 `<插件根>/skills/design-wish/SKILL.md`）；没点名就按任务类型推断（固件/协议/架构/标定 → 辅助；上位机/工具软件 → 许愿），首轮一句话说明理由，用户可改判。
+6. 缺验证技能时，在执行阶段首个需要登记的动作前（`software` target 是首个 `run_tool` 动作前）Read `<插件根>/skills/create-verification-skill/SKILL.md` 并创建；创建时 target_kind 必须与 plan.md 一致，不一致停下走 re-plan。
 
 角色模型/effort 读 `~/.claude/rules/embstack.md`；文件或对应角色缺失时用本文件与 `worker.md` 的默认值。`inherit` 表示省略 model。effort 只在工具 schema 提供时传。其他 harness 的角色行写法和派法见 harness 说明的“子代理”。
 

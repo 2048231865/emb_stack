@@ -32,17 +32,23 @@ disable-model-invocation: true
 
 ## 2. 环境检查
 
-依次确认三项，并把结果口头告诉用户：
+先自己确认 Python 可用（`python3`、`py -3`、`python` 至少一个能运行），然后运行：
 
-- **Python**：`python3`、`py -3`、`python` 至少一个可用。守护脚本和 `run_tool` 都依赖 Python，找不到时明确要求用户先安装，然后停止配置。没有 Python 时有的 harness 会放行所有命令，这一项不能跳过。
-- **Git**：`git --version` 可用；缺失时提示，由用户决定是否继续。
-- **bash / Git Bash**（只有 Claude Code 需要）：Windows 上需要有可用的 bash（`bash --version`）；缺失时提示安装 Git for Windows，由用户决定是否继续。
+```
+python <插件根>/scripts/preflight.py setup --harness <claude-code|antigravity|codex>
+```
 
-再用 `python <插件根>/scripts/setup_rules.py status` 查当前配置目录、`embstack.md` 是否存在及其版本，以及脚本扫到的冲突候选。
+它会查 Python、Git、bash（Claude Code 需要）、插件安装情况和全局规则状态，把结果口头告诉用户。`problems` 里提到的缺项（比如缺 bash 且用户在 Windows 上）按需请用户处理，由用户决定是否继续。没有可用的 Python 就明确要求用户先安装，然后停止配置。没有 Python 时有的 harness 会放行所有命令，这一项不能跳过。
+
+接着运行一条单独的守卫自测命令：`embstack-guard-selftest`。
+
+- 被拒绝，且理由写明“本会话在保护范围内”：通过。理由里写着“不在保护范围内”也算通过：这只说明当前目录还没纳入保护，不算失败。
+- 命令真的执行了（提示找不到命令）：说明插件 hook 没有加载。按 harness 说明的“自检”一节处理后重测；现在处理不了就记下来，收尾时写明“配置没有完成”。
+- 在 Codex 里第一次安装时，hook 要先经用户信任才会加载，所以 setup 阶段这一步往往不通过，属于预期。收尾时让用户按 harness 说明信任 hook，再重测一次。
 
 ## 3. 冲突检查与差异说明
 
-先读 `status` 返回的冲突候选文件（`~/.claude/rules/` 下其他规则、`CLAUDE.md`、`settings.json` 等），确认哪些真的与本次要写的内容或文件清单冲突，按 `references/collaboration-spec.md` 的“冲突处理”逐项向用户说明：
+先读上一步输出里 `rules` 列出的冲突候选文件（`~/.claude/rules/` 下其他规则、`CLAUDE.md`、`settings.json` 等），确认哪些真的与本次要写的内容或文件清单冲突，按 `references/collaboration-spec.md` 的“冲突处理”逐项向用户说明：
 
 - 哪份文件、哪一行原文、冲突在哪里（例如 `CLAUDE.md` 里“未同意前不允许修改文件”与方案阶段可写清单冲突）；
 - 建议怎么改，具体差异是什么；
@@ -106,5 +112,6 @@ python <插件根>/scripts/setup_rules.py apply --plan-id <plan_id>
 
 ## 7. 收尾
 
+- 若守卫自测还没通过，明确告诉用户“配置没有完成，守卫生效没通过”，说明缺哪一步、处理后怎么重测，不要说成已完成。
 - 告诉用户规则写在哪个路径、改了什么（含 `extra_files` 里的文件）、备份在哪；提醒**新开一个会话**后规则才会自动加载。
 - 询问是否要在当前项目生成验证技能 `verify-<target>`。用户同意时，按绝对路径 Read `<插件根>/skills/create-verification-skill/SKILL.md` 并遵循（不要用 slash 或 Skill 工具加载）；不同意就不追问。

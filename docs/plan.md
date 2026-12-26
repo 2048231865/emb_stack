@@ -1,6 +1,6 @@
 # emb_stack 完整方案
 
-- 状态：v24，在 v23 上增加 Codex 适配层（见 12.8；版本 0.4.1；CLI 已实测，App 待用户实测）。v23，在 v22 上把 cli-dispatch 精简后随插件分发（见 12.5；版本 0.3.1）。v22，在 v21 上增加多 harness 结构并适配 Antigravity（见第 12 节；CLI 已实测，App 待用户实测）。v21：方案阶段去掉独立评审子代理，改为“问清楚、查实证、做原型、比方案、主代理自检”；提问默认纯文本编号问题；版本号规则 `0.x.y`。收敛后实施
+- 状态：v25，在 v24 上把启动检查与环境检查合成一个脚本，并增加守卫自测（见 12.9；版本 0.5.0）。v24，在 v23 上增加 Codex 适配层（见 12.8；版本 0.4.1；CLI 已实测，App 待用户实测）。v23，在 v22 上把 cli-dispatch 精简后随插件分发（见 12.5；版本 0.3.1）。v22，在 v21 上增加多 harness 结构并适配 Antigravity（见第 12 节；CLI 已实测，App 待用户实测）。v21：方案阶段去掉独立评审子代理，改为“问清楚、查实证、做原型、比方案、主代理自检”；提问默认纯文本编号问题；版本号规则 `0.x.y`。收敛后实施
 - 更新日期：2026-12-26
 - 说明：本文件是方案讨论稿，供上下文压缩后恢复细节；用户拍板的决定已并入正文。
 
@@ -33,7 +33,7 @@
   - `skills/setup-embstack/references/collaboration-spec.md`
   - 实施子代理两份定义，正文一致、头部不同（v22）：`agents/embedded-agent.md` 给 Antigravity，`harness/claude-code/agents/embedded-agent.md` 给 Claude Code；Codex 的角色文件由 setup 从后者生成，不另存一份（v24）。v21 删除 `agents/design-reviewer.md`。
   - `hooks/hooks.json`、`hooks/guard.sh`、`hooks/guard_debug_tools.py`、`hooks/compact_reminder.py`（压缩后提醒重读）
-  - `scripts/`：`run_tool.py`、`log.py`、`check_diff_guard.py`、`check_contract.py`、`setup_rules.py`（setup 的差异、备份、写入、JSON 合并）、`resolve_plugin_root.py`
+  - `scripts/`：`run_tool.py`、`log.py`、`check_diff_guard.py`、`check_contract.py`、`setup_rules.py`（setup 的差异、备份、写入、JSON 合并）、`preflight.py`（环境检查与启动检查，见 12.9）、`resolve_plugin_root.py`
   - `references/design-common.md`
   - `docs/harness/claude-code.md`、`docs/schemas/`
 
@@ -444,6 +444,7 @@
 25. 多 harness 采用“一个插件目录、一套内容、每个 harness 一层薄壳”，不分叉；先做 Antigravity App，Codex 后加（v22）。
 26. Antigravity 的子代理按对照表调度，不做统一调度器；跨厂商模型走插件自带的 `cli-dispatch` 精简版（v22，v23 改为随插件分发）。
 27. Codex 的全局规则写进 `~/.codex/AGENTS.md` 里带起止标记的一段，`--remove` 只删这一段；实施子代理注册成角色文件 `~/.codex/agents/embstack-embedded-agent.toml`，不改 `config.toml`；59 个技能都关掉模型自行触发（v24）。
+28. setup 的环境检查和 `embedded-mode`、`design-*` 的启动检查由 `scripts/preflight.py` 一次做完，三端共用；另加守卫自测命令 `embstack-guard-selftest`，在 setup 和 `embedded-mode` 启动时各跑一次（v25）。
 
 ## 12. 多 harness 结构与 Antigravity、Codex 适配（v22，v24 加 Codex）
 
@@ -542,3 +543,38 @@ harness 指运行插件的宿主工具：Claude Code、Antigravity、Codex。
 - `[硬门禁]` 单元测试、`static_check.py`、三端安装或校验命令通过。
 - `[硬门禁]` 用 `codex exec` 端到端：直接写法、`&` 写法、`Start-Process` 写法的烧录命令和烧录类 MCP 被拒，普通命令放行，没有会话标记的项目不受影响，子代理里同样被拒，角色能按名派出。
 - `[观测]` 用户在自己的 Codex 里安装、信任 hook，并跑一次自检。
+
+### 12.9 统一检查脚本与守卫自测（v25）
+
+**为什么**：
+
+- 启动检查原来由 AI 逐条跑命令，会话标记由 AI 手写。标记写错时守卫静默失效，没有任何提示。
+- `plan.md` 换行被 Git 转成 CRLF 后，直接算 SHA-256 与记录值不同，会误判“方案被改过”。归一规则写在 `execution.md` 和 `design-common.md`，启动检查那一段没提。
+- Codex 里 hook 没信任、信任因更新失效，或任何一端缺 Python 时，守卫不生效且没有提示。
+- 守卫只在有 `.agents/plans/`、`.agents/contracts/` 或 `verify-*` 的项目里生效。全新项目刚写完会话标记时三样都没有。
+
+**`scripts/preflight.py`**：只用标准库；`--harness claude-code|antigravity|codex` 必填，由 AI 按手里的工具判断后传入（环境变量可能同时存在，脚本判不准）。输出一份 JSON，`ok`、`problems`、`next` 在最前面；有问题时退出码 1，用法错误 2。
+
+- `setup`：Python、Git、bash（只有 Claude Code 需要）、插件版本、规则文件状态和冲突候选。后两项直接调用 `setup_rules.py` 的函数，不另写一份。只读。
+- `start [--slug <slug>]`：建 `.agents/plans/`，补齐 `.agents/.gitignore`；写会话标记，并用守卫自己的匹配函数读回核对；列出所有方案的状态、方案哈希（用 `run_tool.py` 的归一算法）、验证技能和合同是否齐全；按路由规则给出下一步。可以重复运行，保留标记里已有的 `slug` 和 `child_sessions`。
+- 不改 `state.json`，不替用户选方案或模式，不判断 plan 模式。没有 Python 时脚本跑不起来，由 AI 先探测并停下让用户安装。
+
+**守卫自测**：AI 直接运行 `embstack-guard-selftest`。守卫见到它一律拒绝，不看项目和会话，拒绝理由里写明本会话是否在保护范围内。命令真的被执行（提示找不到命令），就说明守卫没生效。
+
+- 自测不能放进 `preflight.py`：守卫只检查 AI 直接发出的命令，看不到脚本启动的子进程。
+- 不靠读 `config.toml` 的信任记录：它只能说明用户点过信任，查不出缺 Python、更新后失效、会话标记写错，而且格式是 Codex 内部的。
+- setup：没通过就按该 harness 说明处理后重测；仍没通过，收尾时写明配置没有完成。
+- `embedded-mode` 启动：没通过，或通过了但本会话不在保护范围内时，可以继续设计、写代码和编译，不做任何板级动作。
+- 单独进入 `design-*` 时不测：方案阶段不碰板，交接到 `embedded-mode` 时会测。
+
+**验收**：
+
+- `[硬门禁]` 单元测试、`static_check.py`、三端校验通过。
+- `[硬门禁]` 三端各实跑一次 `preflight.py start` 和自测：守卫启用时被拒且显示在保护范围内；Codex 不信任 hook 时自测命令真的被执行。
+- `[观测]` 用户更新插件、重新信任 hook 后在自己的 Codex 里跑一次自测。
+
+**实测结果（2026-12-26）**：
+
+- Codex CLI 0.180.0：信任时，写标记前后两次自测都被拒，理由分别是不在、在保护范围内；没信任时自测命令真的被执行。
+- Antigravity CLI：自测结果同上。`preflight.py start` 第一次写 `.agents/` 被沙箱拒绝，按输出提示在沙箱外重跑后成功。
+- Claude Code：本机命令行没有登录，没能由模型实跑。只验证了用真实会话 ID 写标记，再按 hook 输入格式调用 `guard.sh`，结果正确；hook 登记文件与 0.4.1 相同。待用户更新后在新会话里跑一次自测。

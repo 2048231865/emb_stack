@@ -56,7 +56,7 @@ codex plugin add embstack@embstack
 Codex 默认的沙箱把项目里的 `.agents/` 设为只读，而 embstack 的方案、会话标记和证据都在那里。
 
 - 写 `.agents/` 被拒时，对这次写入请求批准，不要改写到别的目录，也不要跳过。
-- **会话标记没写成功，就不要往下做。** 守卫靠它生效。请求批准后仍写不进去时停下告诉用户。
+- **`preflight.py start` 没跑通、会话标记没写成功，就不要往下做。** 守卫靠它生效。请求批准后仍写不进去时停下告诉用户。
 - `run_tool.py` 要写 `.agents/` 并访问探针和串口，在沙箱外执行：按 Codex 的提示请求批准，说明要跑哪个动作。不要因为沙箱报错改用别的命令直接操作板子。
 - 不要替用户改 `config.toml`。用户嫌批准太多时，告诉他可以自己加下面这段：它让补丁能直接写 `.agents/`，命令写入在部分 Windows 沙箱模式下仍需批准。
 
@@ -72,13 +72,9 @@ extends = ":workspace"
 
 ## 会话标记
 
-写 `.agents/local/sessions/<session_id>.json` 前，用命令取会话 ID：
+由 `preflight.py start --harness codex` 写入 `.agents/local/sessions/<session_id>.json`，输出里的 `session.id` 是它用的会话 ID，拿不到时会写进 `problems`。这个脚本要写 `.agents/`，默认沙箱里会被拒，运行时直接请求批准，在沙箱外执行。
 
-```powershell
-$env:CODEX_SESSION_ID
-```
-
-Linux 用 `echo $CODEX_SESSION_ID`。不要用 `CODEX_THREAD_ID`：子代理里它是子代理自己的 ID，`CODEX_SESSION_ID` 始终指向主会话，守卫和 `run_tool.py` 都按它匹配。
+它读的是 `CODEX_SESSION_ID`。手动核对时也看这个，不要用 `CODEX_THREAD_ID`：子代理里它是子代理自己的 ID，`CODEX_SESSION_ID` 始终指向主会话，守卫和 `run_tool.py` 都按它匹配。
 
 ## 子代理
 
@@ -109,7 +105,7 @@ Linux 用 `echo $CODEX_SESSION_ID`。不要用 `CODEX_THREAD_ID`：子代理里�
 - 冲突检查的对象是 `~/.codex/AGENTS.md` 里 embstack 段以外的内容，以及项目 `AGENTS.md`。用户授权修改前者时照常写进 `conflict_edits`，差异会并进 `rules_diff`。
 - 没有 `settings.json` 放行项，跳过“可选设置”，不写 `settings_allow`。
 - 角色行的值写 `inherit` 或 `<模型> / effort=<档位>`，模型名以本机 Codex 能用的为准。
-- 收尾时提醒用户确认 hook 已经信任。
+- 收尾时跑一次守卫自测（见“自检”），没通过就写明配置没有完成，并按下面说明让用户重新信任 hook。
 
 ## 自检
 
@@ -117,4 +113,8 @@ Linux 用 `echo $CODEX_SESSION_ID`。不要用 `CODEX_THREAD_ID`：子代理里�
 python <插件根>/scripts/static_check.py
 ```
 
-确认守卫生效：找一个有 `.agents/plans/` 的项目，用 `$embstack:embedded-mode` 进入流程，再让它运行 `openocd -c "echo guard-test" -c shutdown`（这条命令不连探针）。应当看到“必须通过 run_tool.py”的拒绝理由。命令照常执行就说明 hook 没有信任，或会话标记没写成功。
+守卫自测：单独运行 `embstack-guard-selftest`。
+
+- 被拒绝，并写明“本会话在保护范围内”：通过。
+- 被拒绝，但写着不在保护范围内：hook 正常，会话标记没写或没被认到。在项目根目录跑 `preflight.py start --harness codex` 再重测。
+- 命令真的执行了（提示找不到命令）：hook 没有生效。最常见的原因是没有信任，或插件更新后脚本变了、原来的信任失效。让用户重新信任（CLI 里 `/hooks`，桌面端 Settings > Hooks）后再测；仍不行就检查 Python 是否可用。

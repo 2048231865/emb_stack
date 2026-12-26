@@ -158,6 +158,23 @@ def resolve_scope(cwd: str | os.PathLike | None, session_id: str | None, env: di
     return root, session_marker_matches(root, session_id, env)
 
 
+# The skills run this name as a plain command to find out whether the guard is alive:
+# denied means it is, "command not found" means the hook never ran (not trusted, no
+# Python, plugin disabled).  It is denied everywhere, also outside embstack projects.
+SELFTEST_COMMAND = "embstack-guard-selftest"
+_SELFTEST_RE = re.compile(r"\s*" + re.escape(SELFTEST_COMMAND) + r"(?![\w.-])")
+
+
+def selftest_decision(command, in_scope: bool):
+    """Decision for the self-test command, or None for any other command."""
+    if not isinstance(command, str) or not _SELFTEST_RE.match(command):
+        return None
+    if in_scope:
+        return deny("emb_stack 守卫自测通过：守卫已生效，本会话在保护范围内。")
+    return deny("emb_stack 守卫自测：守卫已生效，但本会话不在保护范围内（项目里没有本会话的会话标记），"
+                "烧录命令现在不会被拦。用 preflight.py start 写好会话标记后再测。")
+
+
 # ---------------------------------------------------------------------------
 # verify.json helpers
 # ---------------------------------------------------------------------------
@@ -1464,6 +1481,10 @@ def evaluate_payload(payload, *, cwd=None, plugin_root=None, env=None, match_sho
             session_id = env.get("CLAUDE_CODE_CHILD_SESSION")
 
     root, in_scope = resolve_scope(payload_cwd, session_id, env)
+    if tool_name in ("Bash", "PowerShell") and isinstance(tool_input, dict):
+        selftest = selftest_decision(tool_input.get("command"), in_scope and root is not None)
+        if selftest:
+            return selftest
     if not in_scope or root is None:
         return ALLOW
 

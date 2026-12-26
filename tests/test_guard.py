@@ -901,5 +901,119 @@ class CodexTests(GuardTestBase):
                 self.assertIn("${PLUGIN_ROOT}/hooks/guard_codex.py", handler[key])
 
 
+
+class SelftestTests(GuardTestBase):
+    """守卫自测命令：三端入口都拒绝并说明是否在保护范围内，内部出错时放行。"""
+
+    CMD = "embstack-guard-selftest"
+
+    def test_core_in_scope_and_out_of_scope(self):
+        d = gdt.evaluate_payload(self.bash_payload(self.CMD, "s1"), env={})
+        self.assertEqual(d.code, 2)
+        self.assertIn("本会话不在保护范围内", d.message)
+        self.assertIn("守卫已生效", d.message)
+        self.add_session("s1")
+        d = gdt.evaluate_payload(self.bash_payload(self.CMD, "s1"), env={})
+        self.assertEqual(d.code, 2)
+        self.assertIn("本会话在保护范围内", d.message)
+        d = gdt.evaluate_payload(self.bash_payload(self.CMD, "other"), env={})
+        self.assertEqual(d.code, 2)
+        self.assertIn("本会话不在保护范围内", d.message)
+        self.assertIn("preflight.py start", d.message)
+
+    def test_similar_commands_not_treated_as_selftest(self):
+        self.add_session("s1")
+        for cmd in ("echo embstack-guard-selftest", "embstack-guard-selftest2",
+                    "embstack-guard-selftest-x", "embstack-guard-selftest.py"):
+            with self.subTest(cmd=cmd):
+                d = gdt.evaluate_payload(self.bash_payload(cmd, "s1"), env={})
+                self.assertEqual(d.code, 0, d)
+        # 带参数或串联其它命令仍然是拒绝
+        d = gdt.evaluate_payload(self.bash_payload(self.CMD + " && openocd -f x", "s1"), env={})
+        self.assertEqual(d.code, 2)
+
+    @unittest.skipUnless(BASH, "bash not available")
+    def test_claude_code_hook(self):
+        def run(sid):
+            r = subprocess.run([BASH, str(GUARD_SH)], input=json.dumps(self.bash_payload(self.CMD, sid)).encode("utf-8"),
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(self.root), timeout=60)
+            return r.returncode, r.stderr.decode("utf-8", "replace")
+        code, err = run("s1")
+        self.assertEqual(code, 2)
+        self.assertIn("本会话不在保护范围内", err)
+        self.add_session("s1")
+        code, err = run("s1")
+        self.assertEqual(code, 2)
+        self.assertIn("本会话在保护范围内", err)
+        r = subprocess.run([BASH, str(GUARD_SH)], input=json.dumps(self.bash_payload("echo embstack-guard-selftest", "s1")).encode("utf-8"),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(self.root), timeout=60)
+        self.assertEqual(r.returncode, 0)
+
+    def test_antigravity_hook(self):
+        payload = {"toolCall": {"name": "run_command", "args": {"CommandLine": self.CMD}},
+                   "conversationId": "s1", "rootConversationId": "s1",
+                   "cwd": str(self.root), "workspacePaths": [str(self.root)]}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTIGRAVITY"))}
+        def hook(p):
+            r = subprocess.run([sys.executable, str(HOOKS_DIR / "guard_antigravity.py")],
+                               input=json.dumps(p).encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=env, cwd=str(self.root), timeout=60)
+            self.assertEqual(r.returncode, 0)
+            return json.loads(r.stdout.decode("ascii"))
+        out = hook(payload)
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("本会话不在保护范围内", out["reason"])
+        self.add_session("s1")
+        out = hook(payload)
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("本会话在保护范围内", out["reason"])
+        # 没有项目根时也照样回答
+        out = hook({**payload, "cwd": str(self.dir / "nowhere"), "workspacePaths": []})
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("本会话不在保护范围内", out["reason"])
+
+    def test_codex_hook(self):
+        self.add_session("s1")
+        pre = lambda cmd: json.dumps({**self.bash_payload(cmd, "s1"), "hook_event_name": "PreToolUse"})
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTIGRAVITY", "CODEX"))}
+        def hook(stdin):
+            r = subprocess.run([sys.executable, str(HOOKS_DIR / "guard_codex.py")],
+                               input=stdin.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=env, cwd=str(self.root), timeout=60)
+            self.assertEqual(r.returncode, 0)
+            out = r.stdout.decode("ascii")
+            return json.loads(out)["hookSpecificOutput"] if out.strip() else None
+        out = hook(pre(self.CMD))
+        self.assertEqual((out["hookEventName"], out["permissionDecision"]), ("PreToolUse", "deny"))
+        self.assertIn("本会话在保护范围内", out["permissionDecisionReason"])
+        out = hook(json.dumps({**self.bash_payload(self.CMD, "other"), "hook_event_name": "PreToolUse"}))
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("本会话不在保护范围内", out["permissionDecisionReason"])
+        self.assertIsNone(hook(pre("echo embstack-guard-selftest")))
+
+    def test_internal_error_lets_selftest_through(self):
+        broken = self.dir / "hooks"
+        broken.mkdir()
+        for name in ("guard_codex.py", "guard_antigravity.py", "guard_fallback.py"):
+            shutil.copy(HOOKS_DIR / name, broken)
+        (broken / "guard_debug_tools.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTIGRAVITY", "CODEX"))}
+        # Codex：回退只拦像烧录的命令，自测命令放行
+        r = subprocess.run([sys.executable, str(broken / "guard_codex.py")],
+                           input=json.dumps({**self.bash_payload(self.CMD, "s1"), "hook_event_name": "PreToolUse"}).encode("utf-8"),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=str(self.root), timeout=60)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout.decode("ascii").strip(), "")
+        # Antigravity：同样放行
+        ag = {"toolCall": {"name": "run_command", "args": {"CommandLine": self.CMD}},
+              "conversationId": "s1", "rootConversationId": "s1",
+              "cwd": str(self.root), "workspacePaths": [str(self.root)]}
+        r = subprocess.run([sys.executable, str(broken / "guard_antigravity.py")],
+                           input=json.dumps(ag).encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=env, cwd=str(self.dir), timeout=60)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(json.loads(r.stdout.decode("ascii")), {})
+
+
 if __name__ == "__main__":
     unittest.main()

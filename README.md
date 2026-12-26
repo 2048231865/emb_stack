@@ -40,7 +40,7 @@ codex plugin marketplace add 2048231865/emb_stack
 codex plugin add embstack@embstack
 ```
 
-装好后**必须信任 hook**（CLI 输入 `/hooks`，桌面端在 Settings > Hooks），否则烧录守卫不会生效；每次更新插件后都要重新信任。Codex 里的命令用 `$` 开头，例如 `$embstack:setup-embstack`。沙箱、批准和守卫自检见 [Codex 说明](plugins/embstack/docs/harness/codex.md)。
+装好后**必须信任 hook**（CLI 输入 `/hooks`，桌面端在 Settings > Hooks），否则烧录守卫不会生效；每次更新插件后都要重新信任。setup 和 embedded-mode 会运行一次守卫自测，发现没生效会告诉你。Codex 里的命令用 `$` 开头，例如 `$embstack:setup-embstack`。沙箱、批准和守卫自检见 [Codex 说明](plugins/embstack/docs/harness/codex.md)。
 
 **首次配置**：新开会话运行 `/embstack:setup-embstack`。它会检查环境、配置各角色子代理的模型与推理预算、生成全局规则 `~/.claude/rules/embstack.md`（协作规范、方案阶段可写文件清单、模型路由），并对当前项目询问是否生成验证技能 `verify-<target>`。
 

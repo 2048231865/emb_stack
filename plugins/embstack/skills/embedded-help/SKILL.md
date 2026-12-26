@@ -36,7 +36,7 @@ disable-model-invocation: true
 ## 安装与配置
 
 1. Claude Code：`/plugin marketplace add <仓库路径>`，再 `/plugin install embstack@<marketplace>`。Antigravity：`agy plugin install <仓库路径>/plugins/embstack`，详见 [Antigravity 说明](../../docs/harness/antigravity.md)。Codex：`codex plugin marketplace add <仓库路径>`，再 `codex plugin add embstack@embstack`，装好后要在 `/hooks` 里信任 hook，命令写成 `$embstack:<名>`，详见 [Codex 说明](../../docs/harness/codex.md)。
-2. 跑 `/embstack:setup-embstack`。它会检查环境（Python、Git、bash/Git Bash）、配各角色的模型与推理预算、写全局规则 `~/.claude/rules/embstack.md`（协作规范、方案阶段可写文件清单、模型路由）。规则对新会话生效。它会问一次要不要给当前项目生成验证技能。
+2. 跑 `/embstack:setup-embstack`。它先检查环境（Python、Git、bash/Git Bash）并跑守卫自测，再配各角色的模型与推理预算、写全局规则 `~/.claude/rules/embstack.md`（协作规范、方案阶段可写文件清单、模型路由）。规则对新会话生效。它会问一次要不要给当前项目生成验证技能。
 3. 新开会话，用 `/embstack:embedded-mode` 加需求和验收标准开始一个任务。
 
 安装本身不改任何东西，直到用户调用某个技能；只有 `/embstack:setup-embstack` 会从用户的话里触发，其他技能要么用户显式输入 `/embstack:<名>`，要么由主代理按路径 Read 后执行。
@@ -131,6 +131,7 @@ Playbook 是 `/embstack:embedded-mode` 里的步骤清单，不是独立技能�
 | 权限模式拦住了写方案文件 | 现在是 plan 模式，切到允许写文件的模式（如 acceptEdits）。 |
 | 方案文件被上下文压缩弄丢 | 新会话进入后 AI 会按 `.agents/local/sessions/` 和 `.agents/plans/<slug>/` 重读方案；`SessionStart` 压缩提醒也会提示重读。 |
 | 说不能跑板级动作 | 板级动作必须在 `verify.json` 登记，并走项目的 `run_tool.py`；缺验证技能就 `/embstack:create-verification-skill`。 |
+| 烧录命令没被拦住 | 跑 `embstack-guard-selftest`：提示找不到命令说明 hook 没生效（Codex 多为没信任 hook）；写着不在保护范围内说明会话标记没写对或项目还没有 `.agents/`，跑 `preflight.py start` 再测。 |
 | 合同失效 / safety 哈希不匹配 | 按执行机制处理：从 `plan.md` 恢复并重新授权，不手改合同。 |
 | 回复说绿了，证据只有构建日志 | 要真实命令、流程、存下来的值或测量结果。 |
 | 并行子代理互相覆盖 | 给互不写同一文件的任务并行；写同一文件或共用板子的任务串行。 |

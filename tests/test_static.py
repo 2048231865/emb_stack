@@ -767,6 +767,38 @@ class HarnessTests(StaticCheckTestBase):
         self.assertIn("harness antigravity 缺少文件", self.errors())
 
 
+class PreflightAndSelftestStaticTests(StaticCheckTestBase):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        self.plugin = self.repo / "plugins" / "embstack"
+        ignore = shutil.ignore_patterns("__pycache__", "node_modules")
+        shutil.copytree(PLUGIN_ROOT, self.plugin, ignore=ignore)
+        shutil.copytree(REPO_ROOT / ".claude-plugin", self.repo / ".claude-plugin")
+
+    def test_missing_preflight_script(self):
+        (self.plugin / "scripts" / "preflight.py").unlink()
+        errs = "\n".join(sc.check_plugin(self.repo).errors)
+        self.assertIn("preflight.py", errs)
+
+    def test_harness_doc_must_mention_selftest(self):
+        for name, h in sc.HARNESSES.items():
+            doc = self.plugin / h["doc"]
+            original = doc.read_text(encoding="utf-8")
+            doc.write_text(original.replace("embstack-guard-selftest", "something-else"), encoding="utf-8")
+            errs = "\n".join(sc.check_harnesses(self.repo).errors)
+            self.assertIn("embstack-guard-selftest", errs, name)
+            doc.write_text(original, encoding="utf-8")
+
+    def test_preflight_harness_names_must_match(self):
+        pf = self.plugin / "scripts" / "preflight.py"
+        original = pf.read_text(encoding="utf-8")
+        pf.write_text(original.replace('"codex": "CODEX_SESSION_ID"', '"codex-cli": "CODEX_SESSION_ID"'), encoding="utf-8")
+        errs = "\n".join(sc.check_harnesses(self.repo).errors)
+        self.assertIn("preflight.py 的 harness 名", errs)
+        pf.write_text(original, encoding="utf-8")
+
+
 class CliTests(StaticCheckTestBase):
     def _run(self, args):
         import os

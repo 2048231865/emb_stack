@@ -8,16 +8,23 @@
 
 ## 启动
 
-除创建/维护下面两个文件外，启动阶段只读：
+当前如果是 plan 权限模式（只读规划），先请用户切到允许写文件的模式（如 acceptEdits），否则写文件会被拦，落盘规则执行不了。用户没切之前不要假装已经落盘。
 
-- `.agents/.gitignore`：不存在就创建；已有就补齐缺的行。内容固定为 `/contracts/`、`/evidence/`、`/local/`、`/plans/*/drafts/`、`/plans/*/research/`、`/plans/*/preview/`、`/plans/*/changes.md`。旧项目里残留的 `/plans/*/review.md` 行可以留着，不要求删除。前导 `/` 只匹配 `.agents/` 根，避免误忽略 verify 技能下的同名子目录。
-- `.agents/local/sessions/<session_id>.json`：本会话的会话标记，JSON 字段固定为 `session_id`、`project_root`（项目根绝对路径）、`slug`（当前方案 slug，定了才填）、`updated_at`；子会话若共享父会话标记可在父标记里加 `child_sessions` 数组。`session_id` 取环境变量 `CLAUDE_CODE_SESSION_ID`（其他 harness 的变量名见 harness 说明的“会话标记”）；拿不到就写 `unknown` 并在汇报里说明。压缩提醒 hook 和守卫按这些键名读取，不要改名。不会覆盖别的会话的标记。压缩后用这个文件找回当前方案。
+从 embedded-mode 进来时检查脚本已经跑过，跳过这一步；直接进入设计技能时运行一次：
 
-然后：
+```
+python <插件根>/scripts/preflight.py start --harness <claude-code|antigravity|codex>
+```
 
-- 当前如果是 plan 权限模式（只读规划），先请用户切到允许写文件的模式（如 acceptEdits），否则写文件会被拦，落盘规则执行不了。用户没切之前不要假装已经落盘。
+它做两处写入，除此之外启动阶段只读：
+
+- `.agents/.gitignore`：不存在就创建，已有就补齐缺的行。
+- `.agents/local/sessions/<session_id>.json`：本会话的会话标记，字段为 `session_id`、`project_root`、`slug`、`updated_at`。守卫和压缩提醒 hook 靠它认出本会话，压缩后也用它找回当前方案。不要手写或改键名。方案 slug 定下来后带 `--slug <slug>` 重跑一次，把 slug 记进去。
+
+先处理输出里的 `problems`，再做下面几件事：
+
 - 读项目 `AGENTS.md`、`CLAUDE.md`、既有规范文档、相关记忆。项目规范优先，插件默认只兜底。
-- 扫 `.agents/plans/`（已有方案及其 state.json）、项目里的 `verify-<target>` 技能和它的 `features/` 卡片。引用旧决策时一句话复述内容、日期、原因，不要求用户先读文件。
+- 看脚本列出的已有方案和 `verify-<target>` 技能，读相关方案和 `features/` 卡片。引用旧决策时一句话复述内容、日期、原因，不要求用户先读文件。
 - 项目有 `verify-<target>` 就沿用；没有就在 plan.md 的验证计划里写明"需新增 verify-<target>（执行阶段由 create-verification-skill 创建）"，方案阶段不创建、不修改 verify 技能。
 - 一份 plan.md 的验证计划只对应一个明确的验证目标（一份 `verify-<target>`）。"多板"指不同种类板/目标（不同 MCU 型号、不同板型、不同链路，或固件与上位机这类不同目标），每种拆一份 verify-<target>；同型号多块实体板共用一份。一个计划不得混用 `hardware` 和 `software` 两种 target_kind，混合任务拆成多个计划。
 - target_kind 写进 plan.md：`hardware` = 会碰真实板子/探针/串口/执行器；`software` = 纯上位机、纯 PC 侧工具、无硬件 headless 自测。
@@ -96,7 +103,7 @@
 
 - 持续落盘，不是到这一步才开始。
 - 必须落盘的时机：首轮问题得到用户答复后立即建 plan.md 与 state.json；用户每拍板或否决一项，当轮写入；调研子代理返回、一个议题定稿后，先写文件再进入下一步；向用户做方案汇报之前，文件必须已是最新。
-- 每次落盘都更新 `state.json`（`status` 在草稿期是 `drafting`，等用户拍板时是 `awaiting-user`，`next_step` 写清下一步）和会话标记里的 slug。
+- 每次落盘都更新 `state.json`（`status` 在草稿期是 `drafting`，等用户拍板时是 `awaiting-user`，`next_step` 写清下一步）。
 - 小任务的 `preview/`、`changes.md` 按需创建，不为文件齐全增加负担。plan.md 的固定栏目照样要有（没有内容就写"无"）。
 
 ## 口头汇报

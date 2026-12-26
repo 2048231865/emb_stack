@@ -52,6 +52,9 @@ def evaluate(payload, env=None, shell=None):
                 break
         if root is not None:
             break
+    selftest = gdt.selftest_decision(args.get("CommandLine"), root is not None) if name == "run_command" else None
+    if selftest:
+        return selftest.message
     if root is None:
         return None
 
