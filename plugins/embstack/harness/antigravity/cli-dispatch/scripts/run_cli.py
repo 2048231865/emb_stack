@@ -331,16 +331,29 @@ def run_claude(prompt: str, mode: str, model: str, effort: str, cwd: str, timeou
     }
 
 
+def require_model_effort(raw_model: str, raw_effort: str) -> tuple[str, str]:
+    if not raw_model:
+        raise ValueError("--model is required (use the model from the role line in the rules file).")
+    if not raw_effort:
+        raise ValueError("--effort is required (use the effort from the role line in the rules file).")
+    return raw_model, raw_effort
+
+
 def normalize_agy_model_effort(raw_model: str, raw_effort: str) -> tuple[str, str, str, str]:
-    """Return (cli_model, cli_effort, report_model, report_effort) avoiding suffix/--effort conflicts."""
-    model = raw_model or "gemini-4-neon"
+    """Return (cli_model, cli_effort, report_model, report_effort) avoiding suffix/--effort conflicts.
+
+    No built-in default: the model and effort come only from the role line in the rules file.
+    """
+    if not raw_model:
+        raise ValueError("--model is required (use the model from the role line in the rules file).")
+    model = raw_model
     match = re.fullmatch(r"(.+?)-(none|low|medium|high|xhigh|max)", model)
     if raw_effort:
         base_model = match.group(1) if match else model
         return base_model, raw_effort, base_model, raw_effort
     if match:
         return model, "", match.group(1), match.group(2)
-    return model, "high", model, "high"
+    raise ValueError("--effort is required (use the effort from the role line, or a model name with a suffix).")
 
 
 def run_agy(
@@ -541,14 +554,22 @@ def main() -> int:
         print(f"Error: cwd does not exist: {cwd}", file=sys.stderr)
         return 2
 
-    if args.backend == "codex":
-        model = args.model or "gpt-6.3-astra"
-        effort = args.effort or "max"
-    elif args.backend == "claude":
-        model = args.model or "opus"
-        effort = args.effort or "xhigh"
-    else:
-        _, _, model, effort = normalize_agy_model_effort(args.model, args.effort)
+    try:
+        if args.backend == "codex":
+            model, effort = require_model_effort(args.model, args.effort)
+        elif args.backend == "claude":
+            model, effort = require_model_effort(args.model, args.effort)
+        else:
+            _, _, model, effort = normalize_agy_model_effort(args.model, args.effort)
+    except ValueError as exc:
+        err = str(exc)
+        if args.as_json:
+            print(json.dumps({"ok": False, "backend": args.backend, "mode": args.mode,
+                              "model": args.model, "effort": args.effort, "session_id": "",
+                              "returncode": 2, "result": "", "error": err}, ensure_ascii=False))
+        else:
+            print(f"Error: {err}", file=sys.stderr)
+        return 2
 
     try:
         if args.resume and args.backend != "agy":

@@ -66,7 +66,7 @@ python <插件根>/scripts/preflight.py start --harness <claude-code|antigravity
   - 更重或 AI 想升级到多于 2 个子代理：先向用户报告数量、范围、成本，经用户确认再派。
   - 用户明确要求简单调研：用 1 个浅调研子代理。
   - 用户明确要求详细/深度调研：直接允许派 3 个及以上子代理（可顺带告知数量/范围），不再等确认。
-- 调研子代理的模型和 effort 按 `~/.claude/rules/embstack.md` 的规则选，并在派出时向用户回报；规则里没有就用默认（探索类用 sonnet high）。
+- 调研子代理的模型和 effort 只按 `~/.claude/rules/embstack.md` 的角色行选，并在派出时向用户回报；规则里没有对应角色时先问用户，不自行指定默认模型。
 - 技术选项和默认值必须在调研之后给出并注明依据。调研子代理返回后，先把结果写进 `research/<topic>.md` 再进入下一步。
 
 ## 草案

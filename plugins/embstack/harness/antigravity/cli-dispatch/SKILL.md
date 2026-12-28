@@ -1,6 +1,6 @@
 # cli-dispatch：用外部 CLI 派出跨厂商子代理
 
-本文只讲怎么调用同目录下的 `scripts/run_cli.py`。在 embstack 里哪个角色用什么模型由规则文件的角色行决定，派法与限制见 [Antigravity 说明](../../../docs/harness/antigravity.md) 的“子代理”一节。
+本文只讲怎么调用同目录下的 `scripts/run_cli.py`，不规定任何默认模型。哪个角色用什么模型只由全局规则文件的角色行决定，派法与限制见 [Antigravity 说明](../../../docs/harness/antigravity.md) 的“子代理”一节。
 
 脚本只依赖 Python 3.10+ 标准库，Windows 与 Linux 通用；按需安装并登录 `codex`、`claude`、`agy` 中要用的后端。下文的 `<本目录>` 指本文件所在目录，调用时换成绝对路径。
 
@@ -22,7 +22,7 @@ python3 "<本目录>/scripts/run_cli.py" --backend claude --mode readonly \
 | --- | --- |
 | `--backend` | 必填：`codex`、`claude` 或 `agy` |
 | `--mode` | `readonly`（默认）或 `write` |
-| `--model`、`--effort` | 角色行里写的模型和档位，总是显式传；不传时脚本有内置默认值，可能和本机可用模型对不上 |
+| `--model`、`--effort` | 必填，写全局规则文件里该角色行的模型和档位；脚本没有内置默认值，缺了直接报错 |
 | `--cwd` | 子代理的工作目录 |
 | `--prompt-file` 或 `--prompt` | 任务说明；两者都不给时读 stdin |
 | `--resume` | 仅 `agy` 后端：传上一轮返回的 `session_id` 继续对话 |
@@ -42,3 +42,4 @@ python3 "<本目录>/scripts/run_cli.py" --backend claude --mode readonly \
 3. 脚本会给自己启动的子进程设 `CLI_DISPATCH_CHILD=1`，子进程里再调 `run_cli.py` 会直接失败，防止递归。
 4. 多个需要写盘的外部子代理同时运行时，各自给独立的目录，不要写同一批文件。
 5. 每次派出，当轮回复里告诉用户数量、模型和 effort。
+6. 规则文件里没有该角色的模型或 effort 时，停下来问用户，不要自己补默认值。

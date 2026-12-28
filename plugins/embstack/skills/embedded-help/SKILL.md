@@ -24,14 +24,14 @@ disable-model-invocation: true
 
 会改变答案的环境状态，只在相关时提一句：
 
-- 没有全局规则文件 `~/.claude/rules/embstack.md`（其他 harness 的位置见 [harness 说明](../../docs/harness/index.md)）说明还没跑过 `/embstack:setup-embstack`，各角色用技能默认的模型与 effort。
+- 没有全局规则文件 `~/.claude/rules/embstack.md`（其他 harness 的位置见 [harness 说明](../../docs/harness/index.md)）说明还没跑过 `/embstack:setup-embstack`，规则里没有各角色的模型与 effort。
 - 项目里没有 `verify-<target>` 技能：AI 没有脚本化手段驱动板子或上位机来证明改动；提到"要证明改动真的有效"时建议 `/embstack:create-verification-skill`。
 - 项目里没有正式验证技能：测试碰不到的竞态、不变量没人查；问到这类问题时提 `/embstack:create-formal-verification-skill`；已有一份且它覆盖的代码在记录的同步提交之后改过，提到 `/embstack:maintain-formal-verification-skill`。
 
 规则文件缺失且跟问题有关时（用户是新手、问配置或成本、答案取决于用哪个模型），问一次要不要现在定各角色的模型和推理预算，每个会话最多问一次。两个选项：
 
 - 现在就配：让用户输 `/embstack:setup-embstack`，同时照常回答问题。
-- 以后再说：先回答问题，加一句"在跑 `/embstack:setup-embstack` 之前各角色都用默认模型"。
+- 以后再说：先回答问题，加一句"在跑 `/embstack:setup-embstack` 之前没有各角色的模型设置，派子代理前会先问你用什么模型"。
 
 ## 安装与配置
 

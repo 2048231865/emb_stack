@@ -117,6 +117,8 @@ CLI_DISPATCH_DOC = "harness/antigravity/cli-dispatch/SKILL.md"
 CLI_DISPATCH_DOC_FORBIDDEN = [
     "pstack", "poteto", "~/.gemini/config/skills/", "gpt-6.3", "gemini-4-neon", "claude-opus-5-6",
 ]
+# cli-dispatch 不设默认模型：说明和脚本里都不该写具体模型名，模型只来自全局规则文件的角色行。
+CLI_DISPATCH_NO_DEFAULT_MODEL = ["gpt-", "gemini-", "opus", "sonnet", "haiku"]
 
 TEXT_SUFFIXES = {".md", ".py", ".sh", ".json", ".jsonc", ".ts", ".mjs", ".js", ".cmd", ".bat", ".yml", ".yaml", ".txt"}
 SKIP_DIR_NAMES = {".git", "node_modules", "__pycache__", ".venv", "venv"}
@@ -534,6 +536,11 @@ def check_harnesses(repo_root: Path) -> Result:
                 r.err(f"{CLI_DISPATCH_DOC}: 不应出现 `{word}`（个人环境或别的插件的内容）")
         if "harness/antigravity/cli-dispatch/SKILL.md" not in read_text(plugin / HARNESSES["antigravity"]["doc"]):
             r.err("docs/harness/antigravity.md 没有指向随插件自带的 cli-dispatch 说明")
+    for rel in (CLI_DISPATCH_DOC, "harness/antigravity/cli-dispatch/scripts/run_cli.py"):
+        text = read_text(plugin / rel) or ""
+        for word in CLI_DISPATCH_NO_DEFAULT_MODEL:
+            if word in text:
+                r.err(f"{rel}: 不应写死模型名 `{word}`（模型只来自全局规则文件的角色行）")
     for name, h in HARNESSES.items():
         doc = read_text(plugin / h["doc"]) or ""
         if "embstack-guard-selftest" not in doc:

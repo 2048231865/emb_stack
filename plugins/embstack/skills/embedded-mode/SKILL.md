@@ -28,7 +28,7 @@ disable-model-invocation: true
 5. 没有可用方案：按用户点名的模式读对应设计技能（`<插件根>/skills/design-assisted/SKILL.md` 或 `<插件根>/skills/design-wish/SKILL.md`）；没点名就按任务类型推断（固件/协议/架构/标定 → 辅助；上位机/工具软件 → 许愿），首轮一句话说明理由，用户可改判。
 6. 缺验证技能时，在执行阶段首个需要登记的动作前（`software` target 是首个 `run_tool` 动作前）Read `<插件根>/skills/create-verification-skill/SKILL.md` 并创建；创建时 target_kind 必须与 plan.md 一致，不一致停下走 re-plan。
 
-角色模型/effort 读 `~/.claude/rules/embstack.md`；文件或对应角色缺失时用本文件与 `worker.md` 的默认值。`inherit` 表示省略 model。effort 只在工具 schema 提供时传。其他 harness 的角色行写法和派法见 harness 说明的“子代理”。
+角色模型/effort 只读 `~/.claude/rules/embstack.md` 的角色行，技能正文不设默认模型；文件或对应角色缺失时先问用户补上，不自行指定。`inherit` 表示省略 model。effort 只在工具 schema 提供时传。其他 harness 的角色行写法和派法见 harness 说明的“子代理”。
 
 ## 执行阶段怎么走
 

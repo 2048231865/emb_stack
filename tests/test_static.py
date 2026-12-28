@@ -790,6 +790,16 @@ class PreflightAndSelftestStaticTests(StaticCheckTestBase):
             self.assertIn("embstack-guard-selftest", errs, name)
             doc.write_text(original, encoding="utf-8")
 
+    def test_cli_dispatch_has_no_hardcoded_model(self):
+        for rel in ("harness/antigravity/cli-dispatch/SKILL.md",
+                    "harness/antigravity/cli-dispatch/scripts/run_cli.py"):
+            f = self.plugin / rel
+            original = f.read_text(encoding="utf-8")
+            f.write_text(original + '\nMODEL = "gpt-6.3-astra"\n', encoding="utf-8")
+            errs = "\n".join(sc.check_harnesses(self.repo).errors)
+            self.assertIn("不应写死模型名", errs, rel)
+            f.write_text(original, encoding="utf-8")
+
     def test_preflight_harness_names_must_match(self):
         pf = self.plugin / "scripts" / "preflight.py"
         original = pf.read_text(encoding="utf-8")
