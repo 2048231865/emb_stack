@@ -607,7 +607,15 @@ class TestUnboundAndIdentity(RunToolBase):
         r = self.run_action("flash")
         self.assertEqual(r.returncode, 1)
         self.assertIn("unbound", r.stdout + r.stderr)
+        # 功率级上电、执行器/输出已关闭（如 EN 拉低）：同样视为安全，允许 read_uid
         self.set_bench("on", "off")
+        r = self.run_action("read_uid")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_action("flash")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unbound", r.stdout + r.stderr)
+        # 执行器/输出未关闭时不允许
+        self.set_bench("on", "on")
         r = self.run_action("read_uid")
         self.assertEqual(r.returncode, 1)
         self.assertIn("unbound", r.stdout + r.stderr)
@@ -782,14 +790,41 @@ class TestUnboundAndIdentity(RunToolBase):
         r = self.run_action("flash")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_reread_skipped_when_power_on(self):
+    def test_reread_skipped_when_power_on_outputs_not_off(self):
         self.ready_bound()
-        self.set_bench("on", "off")
+        self.set_bench("on", "on")
         self.write_uid({"result": "ok", "uid": "UID-OTHER", "evidence": {"idcode": "0x3"}})
         r = self.run_action("flash")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(self.log_events("uid_reread_skipped_power_on"))
         self.assertEqual(self.contract()["target_uid"], "UID-1234")
+
+    def test_reread_runs_when_power_on_outputs_off(self):
+        # 功率级上电但执行器/输出已关闭：逻辑在电，能读 UID，正常复读
+        self.ready_bound()
+        self.set_bench("on", "off")
+        self.assertIsNone(self.contract()["uid_checked_session"])
+        self.write_uid({"result": "ok", "uid": "UID-1234", "evidence": {"idcode": "0xabc"}})
+        r = self.run_action("flash")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.log_events("uid_reread_skipped_power_on"))
+        self.assertIsNotNone(self.contract()["uid_checked_session"])
+
+    def test_bind_identity_with_power_on_and_outputs_off(self):
+        # 24 V 共电台架：断 24 V 会掉逻辑电，靠 EN 拉低关闭输出后读 UID
+        self.make_hardware()
+        self.create_contract()
+        self.confirm_probe()
+        self.set_bench("on", "off")
+        self.write_uid({"result": "ok", "uid": "UID-1234", "evidence": {"idcode": "0xabc"}})
+        r = self.bind()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.contract()["identity_level"], "bound")
+        # 输出未关闭时拒绝读 UID
+        self.set_bench("on", "on")
+        r = self.bind()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("关闭", r.stdout + r.stderr)
 
     def test_probe_only_upgrades_to_bound_on_reread(self):
         self.make_hardware()
@@ -1970,19 +2005,20 @@ class TestNoneUidQuality(RunToolBase):
         self.assertEqual(c["identity_level"], "link-only")
         self.assertEqual(c["identity_reason"], "uid_quality_none")
 
-    def test_none_power_on_does_not_migrate_until_off(self):
+    def test_none_outputs_on_does_not_migrate_until_outputs_off(self):
         self.make_none_hardware()
         self.create_contract()
         self.confirm_link("L-NONE")
-        r = self.set_bench("on", "off")
-        self.assertIn("未断电", r.stdout + r.stderr)
+        r = self.set_bench("on", "on")
+        self.assertIn("未关闭", r.stdout + r.stderr)
         self.assertEqual(self.contract()["identity_level"], "unbound")
         r = self.confirm_link("L-NONE")
-        self.assertIn("未断电", r.stdout + r.stderr)
+        self.assertIn("未关闭", r.stdout + r.stderr)
         self.assertEqual(self.contract()["identity_level"], "unbound")
         self.set_bench("off", "on")
         self.assertEqual(self.contract()["identity_level"], "unbound")
-        self.set_bench("off", "off")
+        # 功率级上电、输出关闭也算安全状态
+        self.set_bench("on", "off")
         c = self.contract()
         self.assertEqual(c["identity_level"], "link-only")
         self.assertEqual(c["identity_reason"], "uid_quality_none")
@@ -2053,16 +2089,16 @@ class TestNoneUidQuality(RunToolBase):
         r = self.run_action("flash")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_none_link_change_requires_bench_off_and_keeps_link_only(self):
+    def test_none_link_change_requires_bench_safe_and_keeps_link_only(self):
         self.make_none_hardware()
         self.create_contract()
         self.confirm_link("L-1")
         self.set_bench("off", "off")
-        self.set_bench("on", "off")
+        self.set_bench("on", "on")
         r = self.cli("--confirm-link", "--slug", SLUG, "--link-id", "L-2")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("断电", r.stdout + r.stderr)
-        self.set_bench("off", "off")
+        self.assertIn("关闭", r.stdout + r.stderr)
+        self.set_bench("on", "off")
         self.confirm_link("L-2")
         c = self.contract()
         self.assertEqual(c["link_id"], "L-2")
@@ -2071,16 +2107,16 @@ class TestNoneUidQuality(RunToolBase):
 
 
 class TestLinkChangeAndEvidence(RunToolBase):
-    def test_link_change_requires_bench_off_and_resets_identity(self):
+    def test_link_change_requires_bench_safe_and_resets_identity(self):
         self.ready_bound()
         self.assertIsNotNone(self.contract()["uid_checked_session"])
-        self.set_bench("on", "off")
+        self.set_bench("on", "on")
         r = self.cli("--confirm-link", "--slug", SLUG, "--link-id", "NEW-LINK")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("断电", r.stdout + r.stderr)
+        self.assertIn("关闭", r.stdout + r.stderr)
         self.assertEqual(self.contract()["link_id"], "PROBE-1")
         self.assertEqual(self.contract()["identity_level"], "bound")
-        self.set_bench("off", "off")
+        self.set_bench("on", "off")
         r = self.cli("--confirm-link", "--slug", SLUG, "--link-id", "NEW-LINK")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         c = self.contract()

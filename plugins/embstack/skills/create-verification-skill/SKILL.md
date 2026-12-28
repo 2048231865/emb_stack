@@ -93,11 +93,11 @@ disable-model-invocation: true
     - `ok`：读到 UID。`unique` 时绑定为 `bound`；`weak` 记下值后按降级办。
     - `unavailable`：脚本明确返回该结果且连接证据与 target 一致（芯片没有 UID、接口读不出、读回全 0/全 F）。链路标识已确认且台架状态已登记时，`run_tool --bind-identity` 自动降级为 `link-only`，用“链路标识 + 台架状态”作身份依据继续合同内已批准的动作；AI 告知用户一次并记日志，`acceptance.md` 写明降级执行。
     - `link_fail`：连不上目标。不降级，硬件暂停、软件继续。超时、非零退出、输出无法解析、没有连接证据或证据不符，一律按 `link_fail`。
-  - `uid_quality=none`：不生成 `read_uid`，登记它会被静态校验报错；不走 `--bind-identity`。合同 `--create` 后为 `unbound`，`--confirm-link` 或 `--set-bench` 登记断电台架后自动转为 `link-only`（`identity_reason=uid_quality_none`）；`--bind-identity`/`--rebind` 被拒绝；无 UID 复读。驱动/烧录等动作要求 `link-only`。
+  - `uid_quality=none`：不生成 `read_uid`，登记它会被静态校验报错；不走 `--bind-identity`。合同 `--create` 后为 `unbound`，`--confirm-link` 或 `--set-bench` 登记安全台架（执行器/输出已关闭，功率级可上电）后自动转为 `link-only`（`identity_reason=uid_quality_none`）；`--bind-identity`/`--rebind` 被拒绝；无 UID 复读。驱动/烧录等动作要求 `link-only`。
   - `safe_stop`：带执行器的 target 必须登记进 `actions` 并对应 `safety.safe_stop`，显式写 `link_mode`（走 CAN 等非探针链路写 `direct`）；没有执行器就不生成。`safe_stop` 始终可用，链路选择按 `<插件根>/skills/embedded-mode/references/execution.md` 的规则（合同缺/撤销/归档/失效都放行）。
-  - 链路标识确认统一用 `run_tool --confirm-link --link-id <id>`（无稳定标识时省略 `--link-id` 表示单连接确认；`--confirm-probe`/`--probe-sn` 是兼容别名）。链路标识变更时要求台架已登记断电，清空 `uid_checked_session` 并重置身份（`unique/weak` 需重新 `--bind-identity`；`none` 保持/转 `link-only`），细则见 `execution.md`。
+  - 链路标识确认统一用 `run_tool --confirm-link --link-id <id>`（无稳定标识时省略 `--link-id` 表示单连接确认；`--confirm-probe`/`--probe-sn` 是兼容别名）。链路标识变更时要求台架已登记且执行器/输出已关闭，清空 `uid_checked_session` 并重置身份（`unique/weak` 需重新 `--bind-identity`；`none` 保持/转 `link-only`），细则见 `execution.md`。
   - 换板或解除 `identity_hold` 时，用户口头确认后用 `run_tool --rebind` 重新判定并重新确认台架状态，不用重新批准方案（`uid_quality=none` 下不存在）。
-  - UID 读取只在功率级/执行器断电、逻辑上电、不 halt/不复位目标时做；halt 不能当安全停机。
+  - UID 读取只在执行器/输出已关闭（功率级断电，或拉低 EN 等关闭输出、逻辑保持上电）、不 halt/不复位目标时做；halt 不能当安全停机。
 - **features 卡片**：`features/README.md` 加每功能一文件（先做最前面的 3-5 个，从路由、命令、菜单、验收标准里找）。四个 H2 固定为 `Sub-features`、`How to get to it (user POV)`、`Driving it with <harness>`、`Gotchas`。种子数据缺前置条件时，配方报告失败并把原因写进 `Gotchas`，不削弱配方。卡片是项目维护的验证真源。
 - **`.claude/skills/verify-<target>/SKILL.md`**：一个指针，frontmatter 写 `name: verify-<target>`、`description`，正文写“Read `<项目根>/.agents/skills/verify-<target>/SKILL.md` 并遵循；规范目录是它”。不复制正文，避免漂移。
 - **低危动作新增**：只改 `verify.json.actions`，记入合同低危变更日志（`software` 记 `.agents/local/<slug>.json`），下次汇报告知用户。有意新增/修改高危动作或安全包络，回设计自检重新批准；执行中途才发现的 `irreversible` 动作可登记进 `actions`（标 `irreversible: true` 与合法 `irreversible_kind`），未获单次授权前不能执行，不改 `verify.json.safety` 和 `plan.md`。

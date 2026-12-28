@@ -1874,13 +1874,16 @@ def uid_quality_from_safety(safety) -> str | None:
     return q if isinstance(q, str) else None
 
 
-def bench_off(bench) -> bool:
-    return (isinstance(bench, dict) and bench.get("power") == "off"
-            and bench.get("actuators", "off") == "off")
-
-
 def bench_registered(bench) -> bool:
     return isinstance(bench, dict) and bench.get("power") in ("off", "on")
+
+
+def bench_safe(bench) -> bool:
+    """台架处于安全状态：执行器/输出已关闭（如 EN 拉低），且台架已登记。
+
+    功率级可以上电：逻辑与功率级共电的台架断电后读不到 UID，只要输出已关闭就允许读 UID 和登记为安全状态。
+    """
+    return bench_registered(bench) and bench.get("actuators", "off") == "off"
 
 
 def resolve_read_probe(ctx: Ctx, verify_dir: Path, verify: dict, action: dict, contract: dict | None):
@@ -2325,12 +2328,12 @@ def hardware_gate_check(ctx: Ctx, slug, state, verify_dir: Path, verify: dict, t
     if level not in ("unbound", "bound", "link-only"):
         return RC_REJECT, f"合同 identity_level 非法：{level!r}", None
     if level == "unbound":
-        if not bench_off(bench):
-            return RC_REJECT, "unbound 阶段台架状态必须已登记为功率级/执行器断电（--set-bench --power off --actuators off）", None
+        if not bench_safe(bench):
+            return RC_REJECT, "unbound 阶段台架状态必须已登记且执行器/输出已关闭（--set-bench --actuators off；功率级可上电）", None
         if not (is_read_uid or readonly):
             if quality == "none":
                 return (RC_REJECT,
-                        "unbound 阶段（uid_quality=none：链路标识未确认，或台架未登记断电）除 safe_stop 外"
+                        "unbound 阶段（uid_quality=none：链路标识未确认，或台架未登记为执行器已关闭）除 safe_stop 外"
                         "只允许只读动作与链路确认（--confirm-link）", None)
             return RC_REJECT, "unbound 阶段（含链路标识未确认）除 safe_stop 外只允许 read_uid、只读动作和探针枚举", None
         if is_read_uid:
@@ -2355,9 +2358,9 @@ def hardware_gate_check(ctx: Ctx, slug, state, verify_dir: Path, verify: dict, t
     # 本会话第一次执行改变板子状态的动作前自动复读 UID（uid_quality=none 时不复读、uid_checked_session 不参与）
     if (quality != "none" and level in ("bound", "link-only") and not readonly and not is_read_uid
             and contract.get("uid_checked_session") != sid):
-        if isinstance(bench, dict) and bench.get("power") == "on":
+        if isinstance(bench, dict) and bench.get("power") == "on" and not bench_safe(bench):
             log_event(ctx.root, "uid_reread_skipped_power_on", slug=slug, action_id=action_id, session=sid)
-            emit("[run_tool] 功率级上电，不能复读 UID：跳过复读并放行（已记日志）", err=True)
+            emit("[run_tool] 功率级上电且执行器/输出未关闭，不能复读 UID：跳过复读并放行（已记日志）", err=True)
         else:
             outcome, info, rerr = run_read_uid(ctx, verify_dir, verify, contract, slug, sid)
             if rerr:
@@ -2742,7 +2745,7 @@ def uid_quality_for_slug(ctx: Ctx, slug: str, contract=None):
 
 
 def migrate_none_identity(ctx: Ctx, slug: str, contract: dict):
-    """uid_quality=none 的迁移：link_confirmed + 台架已登记断电 -> link-only。返回 (changed, message)。"""
+    """uid_quality=none 的迁移：link_confirmed + 台架已登记且执行器/输出已关闭 -> link-only。返回 (changed, message)。"""
     quality = uid_quality_for_slug(ctx, slug, contract)
     if quality != "none":
         return False, None
@@ -2750,18 +2753,18 @@ def migrate_none_identity(ctx: Ctx, slug: str, contract: dict):
         return False, None
     bench = contract.get("bench")
     if not bench_registered(bench):
-        return False, "uid_quality=none：链路已确认，但台架状态未登记；请先用 --set-bench 登记功率级/执行器断电"
-    if not bench_off(bench):
+        return False, "uid_quality=none：链路已确认，但台架状态未登记；请先用 --set-bench 登记台架状态（执行器/输出关闭）"
+    if not bench_safe(bench):
         return False, (f"uid_quality=none：台架登记为 power={bench.get('power')} "
-                       f"actuators={bench.get('actuators')}，未断电，保持 unbound；"
-                       "请先断电并用 --set-bench 登记")
+                       f"actuators={bench.get('actuators')}，执行器/输出未关闭，保持 unbound；"
+                       "请关闭执行器/输出并用 --set-bench 登记")
     if (contract.get("identity_level") == "link-only"
             and contract.get("identity_reason") == "uid_quality_none"):
         return False, None
     contract["identity_level"] = "link-only"
     contract["identity_reason"] = "uid_quality_none"
     contract["identity_updated_at"] = now_iso()
-    return True, "uid_quality=none：链路已确认且台架已登记断电 -> identity_level=link-only（链路标识 + 台架状态）"
+    return True, "uid_quality=none：链路已确认且台架已登记为执行器/输出关闭 -> identity_level=link-only（链路标识 + 台架状态）"
 
 
 def cmd_create(ctx: Ctx) -> int:
@@ -2856,9 +2859,9 @@ def cmd_confirm_link(ctx: Ctx) -> int:
     quality = uid_quality_for_slug(ctx, slug, contract)
     now = now_iso()
     if changed:
-        if not bench_off(contract.get("bench")):
+        if not bench_safe(contract.get("bench")):
             return reject(ctx,
-                          "换链路前台架必须已登记为功率级/执行器断电（--set-bench --power off --actuators off）；已拒绝",
+                          "换链路前台架必须已登记为执行器/输出已关闭（--set-bench --actuators off；功率级可上电）；已拒绝",
                           op="confirm-link", slug=slug, link_change=True)
         contract["uid_checked_session"] = None
         contract["identity_hold"] = False
@@ -2961,8 +2964,8 @@ def cmd_bind_identity(ctx: Ctx, rebind: bool = False) -> int:
         except ValueError as exc:
             return reject(ctx, str(exc), op=op, slug=slug, rc=RC_USAGE)
     bench = contract.get("bench")
-    if not bench_off(bench):
-        return reject(ctx, "读 UID 前台架状态必须是功率级/执行器断电且已登记（--set-bench --power off --actuators off）",
+    if not bench_safe(bench):
+        return reject(ctx, "读 UID 前台架状态必须是已登记且执行器/输出已关闭（--set-bench --actuators off；功率级可上电）",
                       op=op, slug=slug)
     session = resolve_session(ctx)
     sid = session.get("sid")

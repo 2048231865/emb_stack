@@ -2,7 +2,7 @@
 
 **你统筹，不亲手写全部代码。方案是清单，子代理按可验证单元去做，你按证据验收。** 先读 `../references/execution.md`。
 
-1. 开工门禁。确认 `state.json` 是 `approved` 或 `executing` 且 `plan.md` 哈希匹配；`approved` 先写 `executing` 并提交。`hardware` 目标确认 `.agents/contracts/active/<slug>.json` 存在、未 revoked、safety 哈希一致、链路标识已确认（`link_confirm_mode` 为 `id` 或 `single`；`uid_quality=none` 时还要台架已登记断电进入 `link-only`）；检查方式是用 `run_tool.py` 的只读校验或看日志，不手改合同。`software` 目标没有合同，直接继续。缺 `verify-<target>` 就在首个登记动作前调 `create-verification-skill`（见 SKILL.md 启动检查）。
+1. 开工门禁。确认 `state.json` 是 `approved` 或 `executing` 且 `plan.md` 哈希匹配；`approved` 先写 `executing` 并提交。`hardware` 目标确认 `.agents/contracts/active/<slug>.json` 存在、未 revoked、safety 哈希一致、链路标识已确认（`link_confirm_mode` 为 `id` 或 `single`；`uid_quality=none` 时还要台架已登记为执行器/输出已关闭进入 `link-only`）；检查方式是用 `run_tool.py` 的只读校验或看日志，不手改合同。`software` 目标没有合同，直接继续。缺 `verify-<target>` 就在首个登记动作前调 `create-verification-skill`（见 SKILL.md 启动检查）。
 2. 把 `plan.md` 的任务拆分抄进待办清单，每条对应一个可验证单元（编译通过、测试通过、板测证据、验收标准条目）。标出每条依赖、能并行还是必须串行、哪些要碰板。
 3. 每个单元派一个全新实施子代理：`subagent_type: "embstack:embedded-agent"`，brief 第一行是 `Read <本技能目录绝对路径>/worker.md before anything else.`，再给目标、文件路径、该单元对应的 `plan.md` 条目和验收标准、`verify-<target>` 路径、相关 `run_tool.py` 动作。向用户回报子代理的 model 和 effort。块间没有写冲突就并行派；有共享文件或共享板子就串行。
 4. 子代理返回后由你验收，不只看它自报：读改动、跑能独立跑的检查（编译、静态检查、headless 自测）、看 `run_tool.py` 日志与证据文件。不达标就带着原 brief 和这次证据派新的子代理返工，不把旧子代理续着聊。
